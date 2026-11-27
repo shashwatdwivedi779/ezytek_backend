@@ -1,0 +1,638 @@
+const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
+const Product = require('../model/upload_data');
+const WorkProof = require('../model/work_proof');
+const Quote = require('../model/quote');
+const user_data = require('../model/user_data');
+
+// Helper: Regex के विशेष अक्षरों को सुरक्षित करने के लिए (ReDoS सुरक्षा)
+const escapeRegex = (text) => String(text).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+
+// Helper: JWT Token जनरेट करने और Web Cookie सेट करने के लिए
+const issueAdminToken = (res, payload) => {
+    if (!process.env.JWT_SECRET_KEY) {
+        throw new Error('JWT_SECRET_KEY is missing in environment variables.');
+    }
+
+    const token = jwt.sign(
+        payload,
+        process.env.JWT_SECRET_KEY,
+        { expiresIn: '7d' }
+    );
+
+    res.cookie('token', token, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+    });
+
+    return token;
+};
+
+// ─── Admin Dashboard Overview ───────────────────────────────────────────────
+exports.GetMaster = async (req, res, next) => {
+    try {
+        const [totalProducts, totalCustomers, totalQuotes, pendingQuotes] = await Promise.all([
+            Product.countDocuments(),
+            user_data.countDocuments({ role: 'Customer' }),
+            Quote.countDocuments(),
+            Quote.countDocuments({ status: 'Pending' })
+        ]);
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                admin: req.user || { role: 'Admin' },
+                stats: {
+                    totalProducts,
+                    totalCustomers,
+                    totalQuotes,
+                    pendingQuotes
+                }
+            }
+        });
+    } catch (err) {
+        console.error('Error in GetMaster:', err);
+        next(err);
+    }
+};
+
+// ─── Admin Login (Web Cookie + App Bearer Token) ────────────────────────────
+exports.AdminLogin = async (req, res, next) => {
+    try {
+        const { email, password } = req.body || {};
+
+        if (!email || !password) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please enter both email and password.'
+            });
+        }
+
+        const masterId = String(process.env.MASTER_ID || '').trim().toLowerCase();
+        const masterPass = String(process.env.MASTER_PASS || '');
+
+        if (!masterId || !masterPass) {
+            console.error('MASTER_ID or MASTER_PASS is not configured in .env');
+            return res.status(500).json({
+                success: false,
+                message: 'Server authentication configuration error.'
+            });
+        }
+
+        const normalizedEmail = String(email).trim().toLowerCase();
+        const rawPassword = String(password);
+
+        if (normalizedEmail !== masterId || rawPassword !== masterPass) {
+            return res.status(401).json({
+                success: false,
+                message: 'Invalid admin credentials.'
+            });
+        }
+
+        // डेटाबेस में Admin अकाउंट ढूंढें (यदि मौजूद हो), वरना मास्टर पेलोड बनाएं
+        const adminUser = await user_data.findOne({ email: normalizedEmail }).select('-password').lean();
+        const tokenPayload = adminUser
+            ? { userId: adminUser._id, role: 'Admin' }
+            : { role: 'Admin', isMaster: true, email: normalizedEmail };
+
+        const token = issueAdminToken(res, tokenPayload);
+
+        return res.status(200).json({
+            success: true,
+            message: 'Admin login successful!',
+            token,
+            user: adminUser || {
+                userName: 'Master Admin',
+                email: normalizedEmail,
+                role: 'Admin'
+            }
+        });
+
+    } catch (error) {
+        console.error('Error in AdminLogin:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'An error occurred during admin sign in. Please try again.'
+        });
+    }
+};
+
+// ─── POST: Upload New Product ───────────────────────────────────────────────
+exports.PostUpload = async (req, res, next) => {
+    const body = req.body || {};
+
+    // Safely extract specifications (supports both techKeys and techKeys[] or JSON string from App)
+    let rawKeys = body.techKeys || body['techKeys[]'] || [];
+    let rawVals = body.techValues || body['techValues[]'] || [];
+
+    if (typeof rawKeys === 'string') {
+        try { rawKeys = JSON.parse(rawKeys); } catch (_) { rawKeys = [rawKeys]; }
+    }
+    if (typeof rawVals === 'string') {
+        try { rawVals = JSON.parse(rawVals); } catch (_) { rawVals = [rawVals]; }
+    }
+
+    const keysArr = Array.isArray(rawKeys) ? rawKeys : [rawKeys];
+    const valsArr = Array.isArray(rawVals) ? rawVals : [rawVals];
+
+    // Safely extract image URLs (new S3 upload or retained)
+    let main_image = null;
+    if (req.files?.main_image?.length > 0) {
+        const file = req.files.main_image[0];
+        main_image = file.location || file.key || file.filename || null;
+    } else if (body.existing_main_image) {
+        main_image = Array.isArray(body.existing_main_image) ? body.existing_main_image[0] : body.existing_main_image;
+    }
+
+    let images = [];
+    if (req.files?.images?.length > 0) {
+        images = req.files.images.map(file => file.location || file.key || file.filename).filter(Boolean);
+    }
+    if (images.length === 0 && body.existing_images) {
+        images = Array.isArray(body.existing_images) ? body.existing_images : [body.existing_images];
+    }
+
+    try {
+        // Build specifications array (supports direct technical_specification JSON array from mobile app too)
+        let technical_specification = [];
+        if (body.technical_specification) {
+            const parsedSpecs = typeof body.technical_specification === 'string'
+                ? JSON.parse(body.technical_specification)
+                : body.technical_specification;
+            if (Array.isArray(parsedSpecs)) {
+                technical_specification = parsedSpecs
+                    .map(s => ({ key: String(s?.key || '').trim(), value: String(s?.value || '').trim() }))
+                    .filter(s => s.key || s.value);
+            }
+        } else {
+            technical_specification = keysArr
+                .map((k, i) => ({ key: String(k || '').trim(), value: String(valsArr[i] || '').trim() }))
+                .filter(s => s.key || s.value);
+        }
+
+        // Save new product (Automatic Car Washer does not require price/finalPrice)
+        const isCarWasher = body.category === 'Automatic Car Washer';
+        const productPrice = isCarWasher ? undefined : (body.price !== undefined && body.price !== '' ? Number(body.price) : undefined);
+        const productDiscount = isCarWasher ? 0 : (body.discount !== undefined && body.discount !== '' ? Number(body.discount) : 0);
+        const productFinalPrice = isCarWasher ? undefined : (body.finalPrice !== undefined && body.finalPrice !== '' ? Number(body.finalPrice) : productPrice);
+
+        const product = new Product({
+            productName: body.productName,
+            category: body.category,
+            price: productPrice,
+            discount: productDiscount,
+            finalPrice: productFinalPrice,
+            description: body.description,
+            specifications: body.specifications,
+            technical_specification,
+            images,
+            main_image
+        });
+
+        const savedProduct = await product.save();
+
+        return res.status(201).json({
+            success: true,
+            message: 'Product uploaded successfully!',
+            data: savedProduct
+        });
+
+    } catch (err) {
+        console.error('Error in PostUpload:', err);
+        const errorMessages = err.name === 'ValidationError'
+            ? Object.values(err.errors).map(e => e.message)
+            : [err.message || 'Failed to upload product. Please check your inputs.'];
+
+        return res.status(400).json({
+            success: false,
+            message: errorMessages[0],
+            errors: errorMessages
+        });
+    }
+};
+
+// ─── GET: Fetch Product Data for Editing ────────────────────────────────────
+exports.GetUpdateProduct = async (req, res, next) => {
+    try {
+        const productId = req.params.id;
+        if (!mongoose.Types.ObjectId.isValid(productId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid Product ID format.'
+            });
+        }
+
+        const product = await Product.findById(productId).lean();
+        if (!product) {
+            return res.status(404).json({
+                success: false,
+                message: 'Product not found.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            data: product
+        });
+    } catch (err) {
+        console.error('Error in GetUpdateProduct:', err);
+        next(err);
+    }
+};
+
+// ─── PUT/POST: Save Updated Product ─────────────────────────────────────────
+exports.PostUpdateProduct = async (req, res, next) => {
+    const productId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(productId)) {
+        return res.status(400).json({
+            success: false,
+            message: 'Invalid Product ID format.'
+        });
+    }
+
+    const body = req.body || {};
+    let rawKeys = body.techKeys || body['techKeys[]'] || [];
+    let rawVals = body.techValues || body['techValues[]'] || [];
+
+    if (typeof rawKeys === 'string') {
+        try { rawKeys = JSON.parse(rawKeys); } catch (_) { rawKeys = [rawKeys]; }
+    }
+    if (typeof rawVals === 'string') {
+        try { rawVals = JSON.parse(rawVals); } catch (_) { rawVals = [rawVals]; }
+    }
+
+    const keysArr = Array.isArray(rawKeys) ? rawKeys : [rawKeys];
+    const valsArr = Array.isArray(rawVals) ? rawVals : [rawVals];
+
+    let main_image = body.existing_main_image || null;
+    if (Array.isArray(main_image)) main_image = main_image[0];
+    if (req.files?.main_image?.length > 0) {
+        const file = req.files.main_image[0];
+        main_image = file.location || file.key || file.filename || null;
+    }
+
+    let images = [];
+    if (req.files?.images?.length > 0) {
+        images = req.files.images.map(f => f.location || f.key || f.filename).filter(Boolean);
+    }
+    if (images.length === 0 && body.existing_images) {
+        images = Array.isArray(body.existing_images) ? body.existing_images : [body.existing_images];
+    }
+
+    try {
+        let technical_specification = [];
+        if (body.technical_specification) {
+            const parsedSpecs = typeof body.technical_specification === 'string'
+                ? JSON.parse(body.technical_specification)
+                : body.technical_specification;
+            if (Array.isArray(parsedSpecs)) {
+                technical_specification = parsedSpecs
+                    .map(s => ({ key: String(s?.key || '').trim(), value: String(s?.value || '').trim() }))
+                    .filter(s => s.key || s.value);
+            }
+        } else {
+            technical_specification = keysArr
+                .map((k, i) => ({ key: String(k || '').trim(), value: String(valsArr[i] || '').trim() }))
+                .filter(s => s.key || s.value);
+        }
+
+        const isCarWasher = body.category === 'Automatic Car Washer';
+        const updateDoc = {
+            productName: body.productName,
+            category: body.category,
+            description: body.description,
+            specifications: body.specifications,
+            technical_specification,
+            main_image,
+            images
+        };
+
+        const updateQuery = {};
+        if (isCarWasher) {
+            updateDoc.discount = 0;
+            updateQuery.$set = updateDoc;
+            updateQuery.$unset = { price: 1, finalPrice: 1 };
+        } else {
+            updateDoc.price = Number(body.price);
+            updateDoc.discount = body.discount !== undefined && body.discount !== '' ? Number(body.discount) : 0;
+            updateDoc.finalPrice = (body.finalPrice !== undefined && body.finalPrice !== '')
+                ? Number(body.finalPrice)
+                : Math.max(0, updateDoc.price - (updateDoc.price * (updateDoc.discount / 100)));
+            updateQuery.$set = updateDoc;
+        }
+
+        const updatedProduct = await Product.findByIdAndUpdate(
+            productId,
+            updateQuery,
+            { returnDocument: 'after', runValidators: true }
+        );
+
+        if (!updatedProduct) {
+            return res.status(404).json({
+                success: false,
+                message: 'Product not found.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: 'Product updated successfully!',
+            data: updatedProduct
+        });
+    } catch (err) {
+        console.error('Error in PostUpdateProduct:', err);
+        const errorMessages = err.name === 'ValidationError'
+            ? Object.values(err.errors).map(e => e.message)
+            : [err.message || 'Failed to update product.'];
+
+        return res.status(400).json({
+            success: false,
+            message: errorMessages[0],
+            errors: errorMessages
+        });
+    }
+};
+
+exports.UpdateProduct = exports.PostUpdateProduct;
+
+// ─── WorkProof: Admin Manage Work Proofs ────────────────────────────────────
+exports.GetAddWorkProof = async (req, res, next) => {
+    try {
+        const proofs = await WorkProof.find().sort({ createdAt: -1 }).lean();
+        return res.status(200).json({
+            success: true,
+            count: proofs.length,
+            data: proofs
+        });
+    } catch (err) {
+        console.error('Error in GetAddWorkProof:', err);
+        next(err);
+    }
+};
+
+exports.PostWorkProof = async (req, res, next) => {
+    try {
+        const { youtubeUrl, title, description } = req.body || {};
+        if (!youtubeUrl || !title) {
+            return res.status(400).json({
+                success: false,
+                message: 'YouTube URL and Title are required.'
+            });
+        }
+
+        const trimmedUrl = String(youtubeUrl).trim();
+        const trimmedTitle = String(title).trim();
+
+        if (trimmedTitle.length > 200) {
+            return res.status(400).json({
+                success: false,
+                message: 'Title is too long (max 200 characters).'
+            });
+        }
+
+        const newProof = await WorkProof.create({
+            youtubeUrl: trimmedUrl,
+            title: trimmedTitle,
+            description: (description ? String(description) : '').trim()
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: 'Work proof added successfully!',
+            data: newProof
+        });
+    } catch (err) {
+        console.error('Error in PostWorkProof:', err);
+        next(err);
+    }
+};
+
+exports.DeleteWorkProof = async (req, res, next) => {
+    try {
+        const proofId = req.params.id;
+        if (!mongoose.Types.ObjectId.isValid(proofId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid Work Proof ID.'
+            });
+        }
+
+        const deleted = await WorkProof.findByIdAndDelete(proofId);
+        if (!deleted) {
+            return res.status(404).json({
+                success: false,
+                message: 'Work proof not found.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: 'Work proof deleted successfully.'
+        });
+    } catch (err) {
+        console.error('Error in DeleteWorkProof:', err);
+        next(err);
+    }
+};
+
+// ─── Customers List ─────────────────────────────────────────────────────────
+exports.GetCostomer = async (req, res, next) => {
+    try {
+        const customers = await user_data.find({ role: 'Customer' })
+            .select('-password')
+            .sort({ createdAt: -1 })
+            .lean();
+
+        return res.status(200).json({
+            success: true,
+            count: customers.length,
+            data: customers
+        });
+    } catch (err) {
+        console.error('Error in GetCostomer:', err);
+        next(err);
+    }
+};
+
+// ============================================================
+// ─── ADMIN QUOTE MANAGEMENT ─────────────────────────────────
+// ============================================================
+
+// ─── 1. GET: List All Quotes with Filters, Stats & Search ───
+exports.GetAllQuotes = async (req, res, next) => {
+    try {
+        const status = req.query.status ? String(req.query.status).trim() : 'all';
+        const search = req.query.search ? String(req.query.search).trim() : '';
+
+        // Build dynamic query
+        let query = {};
+        const validStatuses = ['Pending', 'Contacted', 'Approved', 'Rejected', 'Completed'];
+        if (status && status !== 'all' && validStatuses.includes(status)) {
+            query.status = status;
+        }
+
+        if (search) {
+            const searchRegex = new RegExp(escapeRegex(search), 'i');
+            query.$or = [
+                { productName: searchRegex },
+                { companyName: searchRegex },
+                { email: searchRegex },
+                { phone: searchRegex }
+            ];
+        }
+
+        // Fetch populated quotes list & allQuotes stats in parallel
+        const [quotes, allQuotes] = await Promise.all([
+            Quote.find(query)
+                .populate('user', 'userName email city phone role')
+                .populate('product', 'productName category price discount finalPrice main_image specifications')
+                .sort({ createdAt: -1 })
+                .lean(),
+            Quote.find().select('status totalPrice').lean()
+        ]);
+
+        const stats = {
+            totalQuotes: allQuotes.length,
+            pending: allQuotes.filter(q => q.status === 'Pending').length,
+            contacted: allQuotes.filter(q => q.status === 'Contacted').length,
+            approved: allQuotes.filter(q => q.status === 'Approved').length,
+            rejected: allQuotes.filter(q => q.status === 'Rejected').length,
+            completed: allQuotes.filter(q => q.status === 'Completed').length,
+            totalValue: allQuotes.reduce((acc, q) => acc + (q.totalPrice || 0), 0),
+            approvedValue: allQuotes.filter(q => q.status === 'Approved').reduce((acc, q) => acc + (q.totalPrice || 0), 0)
+        };
+
+        return res.status(200).json({
+            success: true,
+            currentStatus: status,
+            searchQuery: search,
+            stats,
+            count: quotes.length,
+            data: quotes
+        });
+    } catch (err) {
+        console.error('Error in GetAllQuotes:', err);
+        next(err);
+    }
+};
+
+// ─── 2. GET: Single Quote Details ───────────────────────────
+exports.GetQuoteDetails = async (req, res, next) => {
+    try {
+        const quoteId = req.params.id;
+        if (!quoteId || !mongoose.Types.ObjectId.isValid(quoteId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid Quote Reference ID.'
+            });
+        }
+
+        const quote = await Quote.findById(quoteId)
+            .populate('user', 'userName email city phone role createdAt')
+            .populate('product', 'productName category price discount finalPrice main_image images specifications technical_specification description')
+            .lean();
+
+        if (!quote) {
+            return res.status(404).json({
+                success: false,
+                message: 'The requested Quote was not found in our records.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            data: quote
+        });
+    } catch (err) {
+        console.error('Error in GetQuoteDetails:', err);
+        next(err);
+    }
+};
+
+// ─── 3. PATCH/POST: Update Quote Status ─────────────────────
+exports.PostUpdateQuoteStatus = async (req, res, next) => {
+    try {
+        const quoteId = req.params.id;
+        const { status, adminNotes } = req.body || {};
+
+        if (!quoteId || !mongoose.Types.ObjectId.isValid(quoteId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid Quote Reference ID.'
+            });
+        }
+
+        const validStatuses = ['Pending', 'Contacted', 'Approved', 'Rejected', 'Completed'];
+        if (!validStatuses.includes(status)) {
+            return res.status(400).json({
+                success: false,
+                message: `Invalid status provided. Allowed options: ${validStatuses.join(', ')}`
+            });
+        }
+
+        const updateData = { status };
+        if (typeof adminNotes !== 'undefined') {
+            updateData.adminNotes = String(adminNotes).trim();
+        }
+
+        const updatedQuote = await Quote.findByIdAndUpdate(
+            quoteId,
+            updateData,
+            { returnDocument: 'after', runValidators: true }
+        );
+
+        if (!updatedQuote) {
+            return res.status(404).json({
+                success: false,
+                message: 'Quote not found in database.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: `Quote #${quoteId.slice(-6).toUpperCase()} status successfully updated to "${status}".`,
+            data: updatedQuote
+        });
+    } catch (err) {
+        console.error('Error in PostUpdateQuoteStatus:', err);
+        return res.status(500).json({
+            success: false,
+            message: err.message || 'Failed to update quote status.'
+        });
+    }
+};
+
+// ─── 4. DELETE/POST: Delete Quote Record ────────────────────
+exports.DeleteQuote = async (req, res, next) => {
+    try {
+        const quoteId = req.params.id;
+
+        if (!quoteId || !mongoose.Types.ObjectId.isValid(quoteId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid Quote Reference ID.'
+            });
+        }
+
+        const deleted = await Quote.findByIdAndDelete(quoteId);
+        if (!deleted) {
+            return res.status(404).json({
+                success: false,
+                message: 'Quote not found or already removed.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: `Quote #${quoteId.slice(-6).toUpperCase()} was permanently removed.`
+        });
+    } catch (err) {
+        console.error('Error in DeleteQuote:', err);
+        return res.status(500).json({
+            success: false,
+            message: err.message || 'Failed to delete quote.'
+        });
+    }
+};
