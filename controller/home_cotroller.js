@@ -3,6 +3,7 @@ const Product = require('../model/upload_data');
 const Quote = require('../model/quote');
 const user_data = require('../model/user_data');
 const WorkProof = require('../model/work_proof');
+const Complaint = require('../model/complaint') ;
 
 async function returnData(category) {
     return await Product.find({
@@ -549,3 +550,245 @@ exports.GetSetup = (req, res) => {
         }
     });
 };
+
+
+exports.PostComplaint = async (req, res) => {
+    try {
+
+        const complaint = await Complaint.create({
+            userId: req.userId,
+
+            complaintType: req.body.complaintType,
+            productCategory: req.body.productCategory,
+            productName: req.body.productName,
+            quotationId: req.body.quotationId,
+            description: req.body.description
+
+            // Status automatically Pending rahega
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: "Complaint Registered Successfully",
+            complaint
+        });
+
+    } catch (error) {
+
+        console.error("PostComplaint Error:", error);
+
+        return res.status(
+            error.name === 'ValidationError' ? 400 : 500
+        ).json({
+            success: false,
+            message: error.name === 'ValidationError'
+                ? error.message
+                : "Internal Server Error"
+        });
+    }
+};
+
+exports.GetMyComplaints = async (req, res) => {
+    try {
+
+        const page = Math.max(
+            1,
+            parseInt(req.query.page) || 1
+        );
+
+        const limit = Math.min(
+            50,
+            Math.max(1, parseInt(req.query.limit) || 10)
+        );
+
+        const skip = (page - 1) * limit;
+
+        const [complaints, totalComplaints] = await Promise.all([
+
+            Complaint.find({
+                userId: req.userId
+            })
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+
+            Complaint.countDocuments({
+                userId: req.userId
+            })
+
+        ]);
+
+        return res.status(200).json({
+            success: true,
+
+            pagination: {
+                currentPage: page,
+                limit,
+                totalComplaints,
+                totalPages: Math.ceil(totalComplaints / limit),
+                hasNextPage: page * limit < totalComplaints,
+                hasPrevPage: page > 1
+            },
+
+            complaints
+        });
+
+    } catch (error) {
+
+        console.error("GetMyComplaints Error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Internal Server Error"
+        });
+    }
+};  
+
+exports.GetComplaint = async (req, res) => {
+
+    try {
+
+        // 1. Get pagination values from query parameters
+        const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(
+            50,
+            Math.max(1, Number.parseInt(req.query.limit, 10) || 10)
+        );
+
+        // 2. Calculate how many documents to skip
+        const skip = (page - 1) * limit;
+
+        // 3. Fetch complaints and total count
+        const [complaints, totalComplaints] = await Promise.all([
+
+            Complaint.find()
+                .populate('userId', 'userName email city')
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+
+            Complaint.countDocuments()
+
+        ]);
+
+        // 4. Calculate total pages
+        const totalPages = Math.ceil(totalComplaints / limit);
+
+        // 5. Send response
+        res.status(200).json({
+
+            success: true,
+
+            pagination: {
+                currentPage: page,
+                limit,
+                totalComplaints,
+                totalPages,
+                hasNextPage: page < totalPages,
+                hasPrevPage: page > 1
+            },
+
+            complaints
+
+        });
+
+    } catch (error) {
+
+        res.status(500).json({
+            success: false,
+            message: error.message
+        });
+
+    }
+
+}
+
+exports.UserComplaint = async (req, res) => {
+
+    try {
+
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({
+        success: false,
+        message: "Invalid Complaint ID"
+    });
+}
+
+        const complaint = await Complaint.findById(req.params.id)
+            .populate('userId', 'userName email city')
+            .lean();
+
+        if (!complaint) {
+            return res.status(404).json({
+                success: false,
+                message: "Complaint Not Found"
+            });
+        }
+
+        res.status(200).json({
+            success: true,
+            complaint
+        });
+
+    } catch (error) {
+
+        res.status(500).json({
+            success: false,
+            message: error.message
+        });
+
+    }
+
+} ;
+
+exports.UpdateComplaintStatus = async (req, res) => {
+    try {
+        const { status } = req.body;
+
+        const allowedStatus = [
+            "Pending",
+            "Under Review",
+            "In Progress",
+            "Resolved",
+            "Rejected"
+        ];
+
+        if (!allowedStatus.includes(status)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid Complaint Status"
+            });
+        }
+
+        const complaint = await Complaint.findByIdAndUpdate(
+    req.params.id,
+    { status },
+    {
+        returnDocument: 'after',
+        runValidators: true
+    }
+);
+
+        if (!complaint) {
+            return res.status(404).json({
+                success: false,
+                message: "Complaint Not Found"
+            });
+        }
+
+        res.status(200).json({
+            success: true,
+            message: "Complaint Status Updated Successfully",
+            complaint
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: error.message
+        });
+    }
+};
+
