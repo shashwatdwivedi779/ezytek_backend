@@ -8,6 +8,8 @@ const MasterController = require('../controller/master_controller');
 const upload = require('../services/multer');
 const { security, adminOnly } = require('../services/auth');
 
+const complaintLimiter = require('../services/rate_limiting') ; 
+
 
 // ==================== PUBLIC ROUTES ====================
 
@@ -187,5 +189,18 @@ home.get('/user/quotes', security,
     HomeController.GetQuotes
 );
 
+home.post('/user/complaint', security, complaintLimiter, HomeController.PostComplaint) ;
+home.get('/master/complaints', adminOnly, HomeController.GetComplaint ) ;
+home.get('/master/complaints/:id', adminOnly, HomeController.UserComplaint ) ;
+home.patch(
+    '/master/complaints/:id/status',
+    adminOnly,
+    HomeController.UpdateComplaintStatus
+);
+home.get(
+    '/user/complaints',
+    security,
+    HomeController.GetMyComplaints
+);
 
 module.exports = home;
