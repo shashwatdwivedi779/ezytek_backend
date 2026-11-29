@@ -4,13 +4,19 @@ require("dotenv").config({
 });
 
 const express = require('express') ;
+const cors = require('cors');
 const app = express() ;
+
+app.use(cors({
+    origin: process.env.FRONTEND_URL || 'http://localhost:5080',
+    credentials: true
+}));
+
 const mongoose = require('mongoose') ;
 const UTILS = require('../utils/path') ;
 const home = require('../router/home') ;
 const CookieParser = require('cookie-parser') ;
 const { auth, userMiddleware, security } = require('../services/auth') ;
-const cors = require('cors');
 const PORT = process.env.PORT
 const DB_URL = process.env.DB
 
@@ -27,10 +33,6 @@ app.use(auth)
 app.use(userMiddleware) ;
 app.use(home) ;
 
-app.use(cors({
-    origin: process.env.FRONTEND_URL || 'http://localhost:3000',
-    credentials: true
-}));
 
 app.use((err, req, res, next) => {
     console.error('Global Error:', err);
