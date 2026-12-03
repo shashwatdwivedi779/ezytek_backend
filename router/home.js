@@ -8,29 +8,37 @@ const MasterController = require('../controller/master_controller');
 const upload = require('../services/multer');
 const { security, adminOnly } = require('../services/auth');
 
-const complaintLimiter = require('../services/rate_limiting') ; 
+// Import all rate limiters
+const {
+    publicLimiter,
+    authLimiter,
+    otpLimiter,
+    userActionLimiter,
+    complaintLimiter,
+    adminLimiter
+} = require('../services/rate_limiting');
 
 
 // ==================== PUBLIC ROUTES ====================
 
-home.get('/', HomeController.GetHome);
+home.get('/', publicLimiter, HomeController.GetHome);
 
-// User Authentication
-home.post('/login', AuthController.PostLogin);
-home.post('/send-otp', AuthController.sendOtp);
-home.post('/verify-otp', AuthController.verifyOtp);
-home.post('/signup', AuthController.PostSignup);
+// User Authentication (Strict Limits)
+home.post('/login', authLimiter, AuthController.PostLogin);
+home.post('/signup', authLimiter, AuthController.PostSignup);
+home.post('/send-otp', otpLimiter, AuthController.sendOtp);
+home.post('/verify-otp', authLimiter, AuthController.verifyOtp);
 
-// Master / Admin Login
-home.post('/master/login', MasterController.AdminLogin);
+// Master / Admin Login (Strict Limit)
+home.post('/master/login', authLimiter, MasterController.AdminLogin);
 
 // Public Catalog & Info
-home.get('/workproof', HomeController.GetWorkProofs);
-home.get('/products', HomeController.GetAllProducts);
-home.get('/products/setup', HomeController.GetSetup);
-home.get('/products/:id', HomeController.GetDetails);
+home.get('/workproof', publicLimiter, HomeController.GetWorkProofs);
+home.get('/products', publicLimiter, HomeController.GetAllProducts);
+home.get('/products/setup', publicLimiter, HomeController.GetSetup);
+home.get('/products/:id', publicLimiter, HomeController.GetDetails);
 
-home.get('/contact', (req, res) => {
+home.get('/contact', publicLimiter, (req, res) => {
     return res.status(200).json({
         success: true,
         data: {
@@ -43,17 +51,18 @@ home.get('/contact', (req, res) => {
 
 // ==================== AUTHENTICATION ROUTES ====================
 
-home.get('/logout', security, AuthController.Logout);
-home.post('/logout', security, AuthController.Logout);
+home.get('/logout', userActionLimiter, security, AuthController.Logout);
+home.post('/logout', userActionLimiter, security, AuthController.Logout);
 
 
 // ==================== ADMIN ROUTES ====================
+// Note: 'adminLimiter' ko 'adminOnly' se pehle rakha hai taaki unauthorized flood bhi block ho
 
 // Master Dashboard
-home.get('/master', adminOnly, MasterController.GetMaster);
+home.get('/master', adminLimiter, adminOnly, MasterController.GetMaster);
 
 // Product Upload
-home.post('/master/upload', adminOnly,
+home.post('/master/upload', adminLimiter, adminOnly,
     upload.fields([
         { name: 'main_image', maxCount: 1 },
         { name: 'images', maxCount: 10 }
@@ -62,11 +71,11 @@ home.post('/master/upload', adminOnly,
 );
 
 // Product Update (GET data + PUT/POST save)
-home.get('/master/update/:id', adminOnly,
+home.get('/master/update/:id', adminLimiter, adminOnly,
     MasterController.GetUpdateProduct
 );
 
-home.put('/master/update/:id', adminOnly,
+home.put('/master/update/:id', adminLimiter, adminOnly,
     upload.fields([
         { name: 'main_image', maxCount: 1 },
         { name: 'images', maxCount: 10 }
@@ -74,7 +83,7 @@ home.put('/master/update/:id', adminOnly,
     MasterController.PostUpdateProduct
 );
 
-home.post('/master/update/:id', adminOnly,
+home.post('/master/update/:id', adminLimiter, adminOnly,
     upload.fields([
         { name: 'main_image', maxCount: 1 },
         { name: 'images', maxCount: 10 }
@@ -83,53 +92,53 @@ home.post('/master/update/:id', adminOnly,
 );
 
 // WorkProof Management
-home.get('/master/workproof', adminOnly,
+home.get('/master/workproof', adminLimiter, adminOnly,
     MasterController.GetAddWorkProof
 );
 
-home.post('/master/workproof', adminOnly,
+home.post('/master/workproof', adminLimiter, adminOnly,
     MasterController.PostWorkProof
 );
 
-home.delete('/master/workproof/:id', adminOnly,
+home.delete('/master/workproof/:id', adminLimiter, adminOnly,
     MasterController.DeleteWorkProof
 );
 
-home.post('/master/workproof/delete/:id', adminOnly,
+home.post('/master/workproof/delete/:id', adminLimiter, adminOnly,
     MasterController.DeleteWorkProof
 );
 
 // Admin Products & Customers
-home.get('/master/products', adminOnly,
+home.get('/master/products', adminLimiter, adminOnly,
     HomeController.GetAllProducts
 );
 
-home.get('/master/costomer_data', adminOnly,
+home.get('/master/costomer_data', adminLimiter, adminOnly,
     MasterController.GetCostomer
 );
 
 // Admin Quote Management
-home.get('/master/quotes', adminOnly,
+home.get('/master/quotes', adminLimiter, adminOnly,
     MasterController.GetAllQuotes
 );
 
-home.get('/master/quotes/:id', adminOnly,
+home.get('/master/quotes/:id', adminLimiter, adminOnly,
     MasterController.GetQuoteDetails
 );
 
-home.patch('/master/quotes/status/:id', adminOnly,
+home.patch('/master/quotes/status/:id', adminLimiter, adminOnly,
     MasterController.PostUpdateQuoteStatus
 );
 
-home.post('/master/quotes/status/:id', adminOnly,
+home.post('/master/quotes/status/:id', adminLimiter, adminOnly,
     MasterController.PostUpdateQuoteStatus
 );
 
-home.delete('/master/quotes/:id', adminOnly,
+home.delete('/master/quotes/:id', adminLimiter, adminOnly,
     MasterController.DeleteQuote
 );
 
-home.post('/master/quotes/delete/:id', adminOnly,
+home.post('/master/quotes/delete/:id', adminLimiter, adminOnly,
     MasterController.DeleteQuote
 );
 
@@ -137,68 +146,75 @@ home.post('/master/quotes/delete/:id', adminOnly,
 // ==================== CUSTOMER / USER ROUTES ====================
 
 // User Dashboard & Profile
-home.get('/user', security, HomeController.GetUser);
+home.get('/user', userActionLimiter, security, HomeController.GetUser);
 
-// Change Password (Customer & Admin authenticated users)
-home.post('/user/change_pass', security, AuthController.PostChangePassword);
+// Change Password (Strict Auth Limiter for security)
+home.post('/user/change_pass', authLimiter, security, AuthController.PostChangePassword);
 
 // Customer Quotes
-home.get('/costomer/quote/:id', security,
+home.get('/costomer/quote/:id', userActionLimiter, security,
     HomeController.GetQuote
 );
 
-home.get('/costomer/quote', security,
+home.get('/costomer/quote', userActionLimiter, security,
     HomeController.GetQuotes
 );
 
-home.get('/costomer/quotes', security,
+home.get('/costomer/quotes', userActionLimiter, security,
     HomeController.GetQuotes
 );
 
-home.post('/costomer/quote', security,
+home.post('/costomer/quote', userActionLimiter, security,
     HomeController.PostQuote
 );
 
-// Shopping Cart (POST & GET दोनों सपोर्टेड ताकि पुराना फ्रंटएंड और नया ऐप दोनों चलें)
-home.get('/user/card', security,
+// Shopping Cart
+home.get('/user/card', userActionLimiter, security,
     HomeController.GetCard
 );
 
-home.post('/user/card/:id', security,
+home.post('/user/card/:id', userActionLimiter, security,
     HomeController.PostCard
 );
 
-home.get('/user/card/:id', security,
+home.get('/user/card/:id', userActionLimiter, security,
     HomeController.PostCard
 );
 
-home.delete('/user/cart/:id', security,
+home.delete('/user/cart/:id', userActionLimiter, security,
     HomeController.DeleteCart
 );
 
-home.post('/user/delete_cart/:id', security,
+home.post('/user/delete_cart/:id', userActionLimiter, security,
     HomeController.DeleteCart
 );
 
 // Orders & Quotes
-home.get('/user/orders', security,
+home.get('/user/orders', userActionLimiter, security,
     HomeController.GetOrders
 );
 
-home.get('/user/quotes', security,
+home.get('/user/quotes', userActionLimiter, security,
     HomeController.GetQuotes
 );
 
-home.post('/user/complaint', security, complaintLimiter, HomeController.PostComplaint) ;
-home.get('/master/complaints', adminOnly, HomeController.GetComplaint ) ;
-home.get('/master/complaints/:id', adminOnly, HomeController.UserComplaint ) ;
+// Complaints
+home.post('/user/complaint', complaintLimiter, security, HomeController.PostComplaint);
+
+home.get('/master/complaints', adminLimiter, adminOnly, HomeController.GetComplaint);
+
+home.get('/master/complaints/:id', adminLimiter, adminOnly, HomeController.UserComplaint);
+
 home.patch(
     '/master/complaints/:id/status',
+    adminLimiter,
     adminOnly,
     HomeController.UpdateComplaintStatus
 );
+
 home.get(
     '/user/complaints',
+    userActionLimiter,
     security,
     HomeController.GetMyComplaints
 );
