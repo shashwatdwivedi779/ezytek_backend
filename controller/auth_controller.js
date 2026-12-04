@@ -5,26 +5,34 @@ const otp_data = require('../model/otp_user');
 const { generateOTP, hashOTP, sendOTP, verifyOTP } = require('../services/otp_service');
 
 // Helper: JWT Token जनरेट करने और Web Cookie सेट करने के लिए
-const issueTokenAndCookie = (res, userId) => {
+
+const issueTokenAndCookie = (res, userId, tokenVersion = 0) => {
+
     if (!process.env.JWT_SECRET_KEY) {
         throw new Error('JWT_SECRET_KEY is missing in environment variables.');
     }
 
     const token = jwt.sign(
-        { userId },
+        {
+            userId,
+            tokenVersion
+        },
         process.env.JWT_SECRET_KEY,
-        { expiresIn: '7d' }
+        {
+            expiresIn: '7d'
+        }
     );
 
     res.cookie('token', token, {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
-        maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+        maxAge: 7 * 24 * 60 * 60 * 1000
     });
 
     return token;
 };
+
 
 // Helper: Password हटाकर सुरक्षित User ऑब्जेक्ट बनाने के लिए
 const sanitizeUser = (user) => ({
@@ -331,7 +339,11 @@ exports.PostLogin = async (req, res, next) => {
         }
 
         // Issue JWT (Cookie for Web + Token in JSON for Mobile App)
-        const token = issueTokenAndCookie(res, user._id);
+        const token = issueTokenAndCookie(
+    res,
+    user._id,
+    user.tokenVersion ?? 0
+);
 
         return res.status(200).json({
             success: true,
@@ -349,23 +361,53 @@ exports.PostLogin = async (req, res, next) => {
     }
 };
 
-exports.Logout = (req, res) => {
-    res.clearCookie('token', {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax'
-    });
 
-    return res.status(200).json({
-        success: true,
-        message: 'Logged out successfully.'
-    });
+exports.Logout = async (req, res) => {
+    try {
+
+        // Revoke all sessions belonging to this user
+        if (req.isLoggedIn && req.userId) {
+
+            await Users.findByIdAndUpdate(
+                req.userId,
+                {
+                    $inc: {
+                        tokenVersion: 1
+                    }
+                }
+            );
+        }
+
+        // Clear browser cookie
+        res.clearCookie('token', {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === 'production',
+            sameSite: 'lax'
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: 'Logged out successfully.'
+        });
+
+    } catch (error) {
+
+        console.error('Error in Logout:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to logout. Please try again.'
+        });
+    }
 };
+
 
 // ==================== CHANGE PASSWORD ====================
 
+
 exports.PostChangePassword = async (req, res, next) => {
     try {
+
         if (!req.isLoggedIn || !req.userId) {
             return res.status(401).json({
                 success: false,
@@ -374,9 +416,12 @@ exports.PostChangePassword = async (req, res, next) => {
             });
         }
 
-        const { currentPassword, newPassword, confirmPassword } = req.body || {};
+        const {
+            currentPassword,
+            newPassword,
+            confirmPassword
+        } = req.body || {};
 
-        // 1. Check required fields
         if (!currentPassword || !newPassword || !confirmPassword) {
             return res.status(400).json({
                 success: false,
@@ -388,7 +433,7 @@ exports.PostChangePassword = async (req, res, next) => {
         const trimmedNew = String(newPassword).trim();
         const trimmedConfirm = String(confirmPassword).trim();
 
-        // 2. Minimum length check
+        // 2. Minimum password length
         if (trimmedNew.length < 6) {
             return res.status(400).json({
                 success: false,
@@ -396,7 +441,7 @@ exports.PostChangePassword = async (req, res, next) => {
             });
         }
 
-        // 3. Confirm password matching
+        // 3. Confirm password
         if (trimmedNew !== trimmedConfirm) {
             return res.status(400).json({
                 success: false,
@@ -404,7 +449,7 @@ exports.PostChangePassword = async (req, res, next) => {
             });
         }
 
-        // 4. Disallow reusing identical password
+        // 4. Prevent same password
         if (trimmedCurrent === trimmedNew) {
             return res.status(400).json({
                 success: false,
@@ -412,8 +457,9 @@ exports.PostChangePassword = async (req, res, next) => {
             });
         }
 
-        // 5. Fetch fresh user record from DB
+        // 5. Fetch user
         const dbUser = await Users.findById(req.userId);
+
         if (!dbUser) {
             return res.status(404).json({
                 success: false,
@@ -421,8 +467,12 @@ exports.PostChangePassword = async (req, res, next) => {
             });
         }
 
-        // 6. Verify existing current password
-        const isMatch = await bcrypt.compare(trimmedCurrent, dbUser.password);
+        // 6. Verify current password
+        const isMatch = await bcrypt.compare(
+            trimmedCurrent,
+            dbUser.password
+        );
+
         if (!isMatch) {
             return res.status(400).json({
                 success: false,
@@ -430,13 +480,21 @@ exports.PostChangePassword = async (req, res, next) => {
             });
         }
 
-        // 7. Hash new password and save
+        // 7. Hash new password
         const hashedPassword = await bcrypt.hash(trimmedNew, 10);
+
+        // 8. Update password and revoke old sessions
         dbUser.password = hashedPassword;
+        dbUser.tokenVersion = (dbUser.tokenVersion ?? 0) + 1;
+
         await dbUser.save();
 
-        // Optional: नया टोकन इश्यू करें ताकि वर्तमान सेशन बना रहे
-        const token = issueTokenAndCookie(res, dbUser._id);
+        // 9. Issue a fresh token for current session
+        const token = issueTokenAndCookie(
+            res,
+            dbUser._id,
+            dbUser.tokenVersion
+        );
 
         return res.status(200).json({
             success: true,
@@ -445,7 +503,9 @@ exports.PostChangePassword = async (req, res, next) => {
         });
 
     } catch (err) {
+
         console.error('Error in PostChangePassword:', err);
+
         return res.status(500).json({
             success: false,
             message: 'An error occurred while updating your password. Please try again.'
