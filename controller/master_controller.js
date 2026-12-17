@@ -298,43 +298,42 @@ exports.PostUpdateProduct = async (req, res, next) => {
                 .filter(s => s.key || s.value);
         }
 
-        const isCarWasher = body.category === 'Automatic Car Washer';
-        const updateDoc = {
-            productName: body.productName,
-            category: body.category,
-            description: body.description,
-            specifications: body.specifications,
-            technical_specification,
-            main_image,
-            images
-        };
-
-        const updateQuery = {};
-        if (isCarWasher) {
-            updateDoc.discount = 0;
-            updateQuery.$set = updateDoc;
-            updateQuery.$unset = { price: 1, finalPrice: 1 };
-        } else {
-            updateDoc.price = Number(body.price);
-            updateDoc.discount = body.discount !== undefined && body.discount !== '' ? Number(body.discount) : 0;
-            updateDoc.finalPrice = (body.finalPrice !== undefined && body.finalPrice !== '')
-                ? Number(body.finalPrice)
-                : Math.max(0, updateDoc.price - (updateDoc.price * (updateDoc.discount / 100)));
-            updateQuery.$set = updateDoc;
-        }
-
-        const updatedProduct = await Product.findByIdAndUpdate(
-            productId,
-            updateQuery,
-            { returnDocument: 'after', runValidators: true }
-        );
-
-        if (!updatedProduct) {
+        const product = await Product.findById(productId);
+        if (!product) {
             return res.status(404).json({
                 success: false,
                 message: 'Product not found.'
             });
         }
+
+        const nextCategory = typeof body.category === 'string' ? body.category.trim() : product.category;
+        const isCarWasher = nextCategory === 'Automatic Car Washer';
+
+        product.productName = body.productName;
+        product.category = nextCategory;
+        product.description = body.description;
+        product.specifications = body.specifications;
+        product.technical_specification = technical_specification;
+        if (main_image) product.main_image = main_image;
+        if (images.length > 0) product.images = images;
+
+        if (isCarWasher) {
+            product.price = undefined;
+            product.discount = 0;
+            product.finalPrice = undefined;
+        } else {
+            const parsedPrice = body.price !== undefined && body.price !== '' ? Number(body.price) : undefined;
+            const parsedDiscount = body.discount !== undefined && body.discount !== '' ? Number(body.discount) : 0;
+            product.price = parsedPrice;
+            product.discount = parsedDiscount;
+            product.finalPrice = (body.finalPrice !== undefined && body.finalPrice !== '')
+                ? Number(body.finalPrice)
+                : (parsedPrice !== undefined && Number.isFinite(parsedPrice)
+                    ? Math.max(0, Number((parsedPrice - (parsedPrice * (parsedDiscount / 100))).toFixed(0)))
+                    : undefined);
+        }
+
+        const updatedProduct = await product.save();
 
         return res.status(200).json({
             success: true,
