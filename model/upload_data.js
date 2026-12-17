@@ -16,6 +16,14 @@ const techSpecSchema = new mongoose.Schema({
     }
 }, { _id: false }); // Prevents mongoose from creating an _id for each array item
 
+function isPriceRequired() {
+    const update = typeof this?.getUpdate === 'function' ? this.getUpdate() : null;
+    const category = update
+        ? (update.$set?.category ?? update.category)
+        : this?.category;
+    return category !== 'Automatic Car Washer';
+}
+
 // Define the Main Product Schema
 const productSchema = new mongoose.Schema({
     productName: {
@@ -47,9 +55,7 @@ const productSchema = new mongoose.Schema({
     },
     price: {
         type: Number,
-        required: function () {
-            return this.category !== "Automatic Car Washer";
-        },
+        required: [isPriceRequired, 'Product price is required'],
         min: 0
     },
     discount: {
@@ -60,9 +66,7 @@ const productSchema = new mongoose.Schema({
     },
     finalPrice: {
         type: Number,
-        required: function () {
-            return this.category !== "Automatic Car Washer";
-        },
+        required: [isPriceRequired, 'Final price is required'],
         min: [0, 'Final price cannot be negative']
     },
     description: {
