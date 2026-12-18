@@ -30,7 +30,10 @@ const complaintSchema = new mongoose.Schema({
             'Heavy Vehicle Washing Plant',
             'Steam Cleaner',
             'ABC Setup',
-            'Accessories'
+            'Accessories',
+            'Sweeper & Scrubber',
+            'Consumable Items',
+            'Other'
         ],
         required: function () {
             return this.complaintType === "Product Complaint";

@@ -41,8 +41,3 @@ Thumbs.db
 *.key
 *.p12
 *.pfx
-
-# Frontend files
-public/css/
-view/
-public/js/

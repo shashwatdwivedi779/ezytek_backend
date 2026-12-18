@@ -4,8 +4,9 @@ const Users = require('../model/user_data');
 const otp_data = require('../model/otp_user');
 const { generateOTP, hashOTP, sendOTP, verifyOTP } = require('../services/otp_service');
 
-// Helper: JWT Token जनरेट करने और Web Cookie सेट करने के लिए
 
+
+// Set jwt token and cookie
 const issueTokenAndCookie = (res, userId, tokenVersion = 0) => {
 
     if (!process.env.JWT_SECRET_KEY) {

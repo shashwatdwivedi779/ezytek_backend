@@ -6,7 +6,6 @@ require("dotenv").config({
 const express = require('express') ;
 const cors = require('cors');
 const app = express() ;
-app.set('trust proxy', 1);
 
 app.use(cors({
     origin: process.env.FRONTEND_URL || 'http://localhost:3000',
@@ -33,7 +32,6 @@ app.use(express.json());
 app.use(auth)
 app.use(userMiddleware) ;
 app.use(home) ;
-app.use('/api', home);
 
 
 app.use((err, req, res, next) => {

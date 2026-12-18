@@ -1,0 +1,397 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Request a Quote | Ezytek Clean</title>
+
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/css/footer.css">
+    <link rel="stylesheet" href="/css/quote.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+
+    <style>
+        /* Product Preview Card with Image */
+        .quote-product-preview-card {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            padding: 14px 16px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            margin-bottom: 20px;
+        }
+
+        .quote-product-thumb-wrap {
+            width: 80px;
+            height: 80px;
+            flex-shrink: 0;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+        }
+
+        .quote-product-thumb-wrap img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            border-radius: 6px;
+        }
+
+        .quote-product-preview-info {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .quote-preview-category {
+            display: inline-block;
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #0284c7;
+            background: #e0f2fe;
+            padding: 3px 8px;
+            border-radius: 4px;
+            margin-bottom: 6px;
+        }
+
+        .quote-preview-title {
+            font-size: 15px;
+            font-weight: 700;
+            color: #102a43;
+            margin: 0 0 6px 0;
+            line-height: 1.3;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .quote-price-tag {
+            font-size: 13px;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .quote-price-tag.standard-price-tag {
+            color: #059669;
+            font-size: 15px;
+            font-weight: 700;
+        }
+
+        .quote-price-tag.standard-price-tag .unit-tag {
+            font-size: 12px;
+            color: #64748b;
+            font-weight: 500;
+        }
+
+        .quote-price-tag.custom-quote-tag {
+            color: #0284c7;
+            background: #f0f9ff;
+            border: 1px solid #bae6fd;
+            padding: 3px 9px;
+            border-radius: 6px;
+            font-size: 12px;
+        }
+
+        /* Custom Quote Summary Note */
+        .quote-custom-note {
+            background: #ffffff;
+            border: 1px solid #e0f2fe;
+            border-left: 3px solid #0284c7;
+            border-radius: 6px;
+            padding: 10px 14px;
+            margin-top: 14px;
+            font-size: 12px;
+            color: #475569;
+            line-height: 1.5;
+        }
+
+        .quote-custom-note p {
+            margin: 0;
+        }
+
+        .custom-quote-badge {
+            background: #e0f2fe;
+            color: #0369a1;
+            padding: 3px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+    </style>
+</head>
+
+<body>
+
+<%
+    // Resolve Product Main Image
+    let prodImg = '/category/pressure_washer.png';
+    let rawImg = products.main_image;
+    if (Array.isArray(rawImg)) rawImg = rawImg[0];
+    if (rawImg) {
+        const trimmed = String(rawImg).trim();
+        if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+            prodImg = trimmed;
+        } else if (trimmed.startsWith('/uploads/')) {
+            prodImg = trimmed;
+        } else if (trimmed.startsWith('uploads/')) {
+            prodImg = '/' + trimmed;
+        } else {
+            prodImg = '/uploads/' + trimmed;
+        }
+    }
+
+    // Check if category is Automatic Car Washer or price is not set
+    const isCarWasher = (products.category === 'Automatic Car Washer' || products.finalPrice === undefined || products.finalPrice === null);
+%>
+
+<main class="quote-page-wrapper">
+
+    <!-- Top Back to Products Button -->
+    <div class="quote-top-bar">
+        <a href="/products" class="back-products-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="19" y1="12" x2="5" y2="12"></line>
+                <polyline points="12 19 5 12 12 5"></polyline>
+            </svg>
+            <span>Back to Products</span>
+        </a>
+    </div>
+
+    <div class="quote-container">
+
+    <div class="quote-header">
+        <h1>Request a Quote</h1>
+        <p>
+            Fill in your details and requirements.
+            Our engineering and sales team will contact you shortly with an official proposal.
+        </p>
+    </div>
+
+    <div class="quote-body">
+
+        <form action="/costomer/quote" method="POST">
+
+            <!-- Product Information -->
+            <h2 class="section-title">Product Information</h2>
+
+            <input type="hidden" name="productId" value="<%= products._id %>">
+
+            <!-- Small Product Preview Card with Image -->
+            <div class="quote-product-preview-card">
+                <div class="quote-product-thumb-wrap">
+                    <img src="<%= prodImg %>" alt="<%= products.productName %>" onerror="this.onerror=null;this.src='/category/pressure_washer.png';">
+                </div>
+                <div class="quote-product-preview-info">
+                    <span class="quote-preview-category"><%= products.category || 'Industrial Machinery' %></span>
+                    <h3 class="quote-preview-title" title="<%= products.productName %>"><%= products.productName %></h3>
+                    <% if (isCarWasher) { %>
+                        <div class="quote-price-tag custom-quote-tag">
+                            <i class="fa-solid fa-headset" style="margin-right: 4px;"></i> Price on Request · Custom Quotation
+                        </div>
+                    <% } else { %>
+                        <div class="quote-price-tag standard-price-tag">
+                            ₹<%= Number(products.finalPrice).toLocaleString('en-IN') %> <span class="unit-tag">/ unit</span>
+                        </div>
+                    <% } %>
+                </div>
+            </div>
+
+            <!-- Price Summary / Proposal Summary Block -->
+            <% if (isCarWasher) { %>
+                <!-- Automatic Car Washer: Custom Proposal Summary (No Price Input / Display) -->
+                <div class="product-summary">
+                    <h3><i class="fa-solid fa-file-invoice" style="margin-right: 5px; color: #0284c7;"></i> COMMERCIAL PROPOSAL DETAILS</h3>
+
+                    <div class="price-row">
+                        <span>Pricing Model</span>
+                        <strong class="custom-quote-badge">Price on Request / Custom Proposal</strong>
+                    </div>
+
+                    <div class="price-row">
+                        <span>Quantity Required</span>
+                        <strong><span id="displayQuantity">1</span> unit(s)</strong>
+                    </div>
+
+                    <div class="price-row total-price">
+                        <span>Quotation Estimate</span>
+                        <strong style="color: #0284c7; font-size: 16px;">
+                            <i class="fa-solid fa-phone" style="font-size: 13px; margin-right: 4px;"></i> Customized by Site Requirements
+                        </strong>
+                    </div>
+
+                    <div class="quote-custom-note">
+                        <p><strong><i class="fa-solid fa-circle-info" style="color: #0284c7;"></i> Note:</strong> Automatic Car Washer plants are customized according to site bay dimensions, vehicle throughput, and utility setup. Our engineering team will assess your site and provide an official quotation.</p>
+                    </div>
+                </div>
+            <% } else { %>
+                <!-- Standard Equipment: Standard Price Breakdown -->
+                <div class="product-summary">
+                    <h3>PRICE SUMMARY</h3>
+
+                    <div class="price-row">
+                        <span>Unit Price</span>
+                        <strong>
+                            ₹<span id="unitPrice"><%= Number(products.finalPrice).toLocaleString('en-IN') %></span>
+                        </strong>
+                    </div>
+
+                    <div class="price-row">
+                        <span>Quantity</span>
+                        <strong><span id="displayQuantity">1</span> unit(s)</strong>
+                    </div>
+
+                    <div class="price-row total-price">
+                        <span>Total Amount</span>
+                        <strong id="totalDisplay">
+                            ₹<%= Number(products.finalPrice).toLocaleString('en-IN') %>
+                        </strong>
+                    </div>
+                </div>
+            <% } %>
+
+            <div class="form-group">
+                <label>Quantity Required *</label>
+                <input type="number"
+                       name="quantity"
+                       id="quantity"
+                       placeholder="e.g. 1 unit"
+                       min="1"
+                       step="1"
+                       value="1"
+                       required>
+            </div>
+
+            <!-- Hidden calculated price (only set for priced items) -->
+            <input type="hidden"
+                   name="finalprice"
+                   id="finalprice"
+                   value="<%= isCarWasher ? '' : products.finalPrice %>">
+
+            <hr class="form-divider">
+
+            <!-- Customer Information -->
+            <h2 class="section-title">Contact Information</h2>
+
+            <div class="form-group">
+                <label>Company Name
+                    <span class="optional">(Optional)</span>
+                </label>
+                <input type="text"
+                       name="companyName"
+                       placeholder="Enter your company / business name">
+            </div>
+
+            <div class="form-group">
+                <label>Email Address *</label>
+                <input type="email"
+                       name="email"
+                       value="<%= (typeof user !== 'undefined' && user && user.email) ? user.email : '' %>"
+                       placeholder="name@company.com"
+                       required>
+            </div>
+
+            <div class="form-group">
+                <label>Phone Number *</label>
+                <input type="tel"
+                       name="phone"
+                       value="<%= (typeof user !== 'undefined' && user && user.phone) ? user.phone : '' %>"
+                       placeholder="e.g. +91 98765 43210"
+                       required>
+            </div>
+
+            <div class="form-group">
+                <label>Additional Message / Site Details
+                    <span class="optional">(Optional)</span>
+                </label>
+                <textarea name="message"
+                          placeholder="Tell us about your washing bay size, water source, power supply or special requirements..."></textarea>
+            </div>
+
+            <div class="form-actions">
+                <button type="submit" class="submit-btn">
+                    Submit Quote Request →
+                </button>
+                <a href="/products" class="secondary-back-btn">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="19" y1="12" x2="5" y2="12"></line>
+                        <polyline points="12 19 5 12 12 5"></polyline>
+                    </svg>
+                    <span>Back to Products</span>
+                </a>
+            </div>
+
+            <p class="footer-note">
+                Our sales &amp; engineering team will get in touch with you shortly.
+            </p>
+
+        </form>
+    </div>
+</div>
+
+</main>
+
+<!-- Footer Partial -->
+<%- include('footer') %>
+
+<script>
+    const quantityInput = document.getElementById('quantity');
+    const finalPriceInput = document.getElementById('finalprice');
+    const displayQuantity = document.getElementById('displayQuantity');
+    const isCarWasher = <%= isCarWasher ? 'true' : 'false' %>;
+
+    <% if (!isCarWasher) { %>
+    const unitPriceNum = Number("<%= products.finalPrice || 0 %>");
+    const totalDisplay = document.getElementById('totalDisplay');
+
+    function calculateTotal() {
+        let quantity = Number(quantityInput.value);
+
+        if (!Number.isInteger(quantity) || quantity < 1) {
+            quantity = 1;
+        }
+
+        const total = unitPriceNum * quantity;
+
+        if (totalDisplay) {
+            totalDisplay.textContent = '₹' + total.toLocaleString('en-IN');
+        }
+
+        if (displayQuantity) {
+            displayQuantity.textContent = quantity;
+        }
+
+        if (finalPriceInput) {
+            finalPriceInput.value = total;
+        }
+    }
+
+    if (quantityInput) {
+        quantityInput.addEventListener('input', calculateTotal);
+    }
+    <% } else { %>
+    if (quantityInput && displayQuantity) {
+        quantityInput.addEventListener('input', function() {
+            let quantity = Number(quantityInput.value);
+            if (!Number.isInteger(quantity) || quantity < 1) {
+                quantity = 1;
+            }
+            displayQuantity.textContent = quantity;
+        });
+    }
+    <% } %>
+</script>
+
+</body>
+</html>

@@ -16,12 +16,36 @@ const techSpecSchema = new mongoose.Schema({
     }
 }, { _id: false }); // Prevents mongoose from creating an _id for each array item
 
+// Define the Product Video Sub-Schema
+const productVideoSchema = new mongoose.Schema({
+    youtubeUrl: {
+        type: String,
+        required: [true, 'YouTube video link is required'],
+        trim: true,
+        maxlength: [500, 'YouTube video link cannot exceed 500 characters']
+    },
+    description: {
+        type: String,
+        trim: true,
+        default: '',
+        maxlength: [500, 'Video description cannot exceed 500 characters']
+    }
+}, { _id: false });
+
 function isPriceRequired() {
     const update = typeof this?.getUpdate === 'function' ? this.getUpdate() : null;
     const category = update
         ? (update.$set?.category ?? update.category)
         : this?.category;
     return category !== 'Automatic Car Washer';
+}
+
+function isTechSpecRequired() {
+    const update = typeof this?.getUpdate === 'function' ? this.getUpdate() : null;
+    const category = update
+        ? (update.$set?.category ?? update.category)
+        : this?.category;
+    return category !== 'Consumable Items';
 }
 
 // Define the Main Product Schema
@@ -47,7 +71,10 @@ const productSchema = new mongoose.Schema({
                 'Heavy Vehicle Washing Plant',
                 'Steam Cleaner',
                 'ABC Setup',
-                'Accessories'
+                'Accessories',
+                'Sweeper & Scrubber',
+                'Consumable Items',
+                'Other'
             ],
             message: '{VALUE} is not a valid category'
         },
@@ -85,8 +112,14 @@ const productSchema = new mongoose.Schema({
     },
     technical_specification: {
         type: [techSpecSchema],
+        default: [],
         validate: [arrayLimit, 'You can add a maximum of 20 technical specifications'],
-        required: [true, 'Product should be atleast 1 specification']
+        required: [isTechSpecRequired, 'Product should be atleast 1 specification']
+    },
+    videos: {
+        type: [productVideoSchema],
+        default: [],
+        validate: [videoLimit, 'You can add a maximum of 10 product videos']
     },
     main_image: {
         type: String,
@@ -107,7 +140,12 @@ const productSchema = new mongoose.Schema({
 
 // Custom Validator for Specifications Array
 function arrayLimit(val) {
-    return val.length <= 20;
+    return !val || val.length <= 20;
+}
+
+// Custom Validator for Videos Array
+function videoLimit(val) {
+    return !val || val.length <= 10;
 }
 
 // Custom Validator for Images Array

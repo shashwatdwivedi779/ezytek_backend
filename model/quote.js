@@ -44,6 +44,14 @@ const quoteSchema = new mongoose.Schema({
     },
 
     // Customer information
+    name: {
+        type: String,
+        required: [true, 'Name is required'],
+        trim: true,
+        maxlength: 100
+    },
+
+    // Legacy field kept optional for existing database records
     companyName: {
         type: String,
         trim: true,

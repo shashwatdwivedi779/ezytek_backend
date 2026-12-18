@@ -8,6 +8,44 @@ const user_data = require('../model/user_data');
 // Helper: Regex के विशेष अक्षरों को सुरक्षित करने के लिए (ReDoS सुरक्षा)
 const escapeRegex = (text) => String(text).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
 
+// Helper: Product videos (YouTube URL + description) safely extract करने के लिए
+function parseProductVideos(body) {
+    if (body.videos !== undefined) {
+        let parsed = body.videos;
+        if (typeof parsed === 'string') {
+            try { parsed = JSON.parse(parsed); } catch (_) { parsed = []; }
+        }
+        if (Array.isArray(parsed)) {
+            return parsed
+                .map((v) => ({
+                    youtubeUrl: String(v?.youtubeUrl || v?.url || v?.link || '').trim(),
+                    description: String(v?.description || v?.desc || '').trim()
+                }))
+                .filter((v) => v.youtubeUrl || v.description);
+        }
+        return [];
+    }
+
+    let rawUrls = body.videoUrls || body['videoUrls[]'];
+    let rawDescs = body.videoDescriptions || body['videoDescriptions[]'];
+    if (rawUrls === undefined && rawDescs === undefined) return undefined;
+
+    if (typeof rawUrls === 'string') {
+        try { rawUrls = JSON.parse(rawUrls); } catch (_) { rawUrls = [rawUrls]; }
+    }
+    if (typeof rawDescs === 'string') {
+        try { rawDescs = JSON.parse(rawDescs); } catch (_) { rawDescs = [rawDescs]; }
+    }
+    const urlsArr = Array.isArray(rawUrls) ? rawUrls : (rawUrls ? [rawUrls] : []);
+    const descsArr = Array.isArray(rawDescs) ? rawDescs : (rawDescs ? [rawDescs] : []);
+    return urlsArr
+        .map((url, idx) => ({
+            youtubeUrl: String(url || '').trim(),
+            description: String(descsArr[idx] || '').trim()
+        }))
+        .filter((v) => v.youtubeUrl || v.description);
+}
+
 // Helper: JWT Token जनरेट करने और Web Cookie सेट करने के लिए
 const issueAdminToken = (res, payload) => {
     if (!process.env.JWT_SECRET_KEY) {
@@ -178,6 +216,8 @@ exports.PostUpload = async (req, res, next) => {
         const productDiscount = isCarWasher ? 0 : (body.discount !== undefined && body.discount !== '' ? Number(body.discount) : 0);
         const productFinalPrice = isCarWasher ? undefined : (body.finalPrice !== undefined && body.finalPrice !== '' ? Number(body.finalPrice) : productPrice);
 
+        const videos = parseProductVideos(body) || [];
+
         const product = new Product({
             productName: body.productName,
             category: body.category,
@@ -187,6 +227,7 @@ exports.PostUpload = async (req, res, next) => {
             description: body.description,
             specifications: body.specifications,
             technical_specification,
+            videos,
             images,
             main_image
         });
@@ -309,11 +350,17 @@ exports.PostUpdateProduct = async (req, res, next) => {
         const nextCategory = typeof body.category === 'string' ? body.category.trim() : product.category;
         const isCarWasher = nextCategory === 'Automatic Car Washer';
 
+        const videos = parseProductVideos(body);
+
         product.productName = body.productName;
         product.category = nextCategory;
         product.description = body.description;
         product.specifications = body.specifications;
         product.technical_specification = technical_specification;
+        if (videos !== undefined) {
+            product.videos = videos;
+            product.markModified('videos');
+        }
         if (main_image) product.main_image = main_image;
         if (images.length > 0) product.images = images;
 
@@ -476,6 +523,7 @@ exports.GetAllQuotes = async (req, res, next) => {
             const searchRegex = new RegExp(escapeRegex(search), 'i');
             query.$or = [
                 { productName: searchRegex },
+                { name: searchRegex },
                 { companyName: searchRegex },
                 { email: searchRegex },
                 { phone: searchRegex }
@@ -503,13 +551,18 @@ exports.GetAllQuotes = async (req, res, next) => {
             approvedValue: allQuotes.filter(q => q.status === 'Approved').reduce((acc, q) => acc + (q.totalPrice || 0), 0)
         };
 
+        const normalizedQuotes = quotes.map((q) => ({
+            ...q,
+            name: q.name || q.companyName || ''
+        }));
+
         return res.status(200).json({
             success: true,
             currentStatus: status,
             searchQuery: search,
             stats,
-            count: quotes.length,
-            data: quotes
+            count: normalizedQuotes.length,
+            data: normalizedQuotes
         });
     } catch (err) {
         console.error('Error in GetAllQuotes:', err);
@@ -542,7 +595,10 @@ exports.GetQuoteDetails = async (req, res, next) => {
 
         return res.status(200).json({
             success: true,
-            data: quote
+            data: {
+                ...quote,
+                name: quote.name || quote.companyName || ''
+            }
         });
     } catch (err) {
         console.error('Error in GetQuoteDetails:', err);

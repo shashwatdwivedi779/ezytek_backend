@@ -20,7 +20,10 @@ const categories = [
     'Heavy Vehicle Washing Plant',
     'Steam Cleaner',
     'ABC Setup',
-    'Accessories'
+    'Accessories',
+    'Sweeper & Scrubber',
+    'Consumable Items',
+    'Other'
 ];
 
 exports.GetHome = async (req, res) => {
@@ -185,6 +188,7 @@ exports.PostQuote = async (req, res, next) => {
         const {
             productId,
             quantity,
+            name,
             companyName,
             email,
             phone,
@@ -228,14 +232,28 @@ exports.PostQuote = async (req, res, next) => {
             });
         }
 
-        // 5. Validate optional fields
-        const company = String(companyName || '').trim();
+        // 5. Validate required name & optional message
+        const customerName = String(name ?? companyName ?? '').trim();
         const customerMessage = String(message || '').trim();
 
-        if (company.length > 100 || customerMessage.length > 1000) {
+        if (!customerName) {
             return res.status(400).json({
                 success: false,
-                message: 'Company name or message is too long'
+                message: 'Name is required'
+            });
+        }
+
+        if (customerName.length > 100) {
+            return res.status(400).json({
+                success: false,
+                message: 'Name is too long'
+            });
+        }
+
+        if (customerMessage.length > 1000) {
+            return res.status(400).json({
+                success: false,
+                message: 'Message is too long'
             });
         }
 
@@ -293,7 +311,7 @@ exports.PostQuote = async (req, res, next) => {
             unitPrice,
             quantity: qty,
             totalPrice,
-            companyName: company,
+            name: customerName,
             email: customerEmail,
             phone: customerPhone,
             message: customerMessage
@@ -506,15 +524,20 @@ exports.GetQuotes = async (req, res, next) => {
             .sort({ createdAt: -1 })
             .lean();
 
+        const normalizedQuotes = quotes.map((q) => ({
+            ...q,
+            name: q.name || q.companyName || ''
+        }));
+
         const cartCount = Array.isArray(user.card) ? user.card.length : 0;
-        const quoteCount = quotes.length;
+        const quoteCount = normalizedQuotes.length;
 
         return res.status(200).json({
             success: true,
             pageTitle: 'My Quotation Requests & Orders | Ezytek Clean',
             cartCount,
             quoteCount,
-            data: quotes
+            data: normalizedQuotes
         });
 
     } catch (error) {
@@ -527,14 +550,52 @@ exports.GetOrders = exports.GetQuotes;
 
 exports.GetWorkProofs = async (req, res, next) => {
     try {
-        const workProofs = await WorkProof.find({ isActive: true })
-            .sort({ createdAt: -1 })
-            .lean();
+        const [workProofs, productsWithVideos] = await Promise.all([
+            WorkProof.find({ isActive: true })
+                .sort({ createdAt: -1 })
+                .lean(),
+            Product.find({
+                isActive: { $ne: false },
+                'videos.0': { $exists: true }
+            })
+                .select('productName category videos updatedAt createdAt')
+                .sort({ updatedAt: -1 })
+                .lean()
+        ]);
+
+        const seenUrls = new Set(
+            workProofs
+                .map((item) => String(item.youtubeUrl || '').trim())
+                .filter(Boolean)
+        );
+
+        const productVideos = [];
+        for (const prod of productsWithVideos) {
+            if (!Array.isArray(prod.videos)) continue;
+            prod.videos.forEach((vid, idx) => {
+                const url = String(vid?.youtubeUrl || '').trim();
+                if (!url || seenUrls.has(url)) return;
+                seenUrls.add(url);
+                productVideos.push({
+                    _id: `product-${prod._id}-${idx}`,
+                    youtubeUrl: url,
+                    title: prod.productName,
+                    description: String(vid?.description || '').trim(),
+                    productId: prod._id,
+                    category: prod.category,
+                    source: 'product',
+                    isActive: true,
+                    createdAt: prod.updatedAt || prod.createdAt
+                });
+            });
+        }
+
+        const combined = [...workProofs, ...productVideos];
 
         return res.status(200).json({
             success: true,
-            count: workProofs.length,
-            data: workProofs
+            count: combined.length,
+            data: combined
         });
     } catch (err) {
         next(err);
