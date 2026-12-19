@@ -28,6 +28,8 @@ home.post('/login', authLimiter, AuthController.PostLogin);
 home.post('/signup', authLimiter, AuthController.PostSignup);
 home.post('/send-otp', otpLimiter, AuthController.sendOtp);
 home.post('/verify-otp', authLimiter, AuthController.verifyOtp);
+home.post('/forgot-password', otpLimiter, AuthController.PostForgotPassword);
+home.post('/reset-password', authLimiter, AuthController.PostResetPassword);
 
 // Master / Admin Login (Strict Limit)
 home.post('/master/login', authLimiter, MasterController.AdminLogin);
@@ -43,7 +45,7 @@ home.get('/contact', publicLimiter, (req, res) => {
         success: true,
         data: {
             companyName: 'Ezytek Clean Pvt. Ltd.',
-            whatsappNumber: '9311313886'
+            whatsappNumber: '9217175025'
         }
     });
 });
@@ -148,8 +150,10 @@ home.post('/master/quotes/delete/:id', adminLimiter, adminOnly,
 // User Dashboard & Profile
 home.get('/user', userActionLimiter, security, HomeController.GetUser);
 
-// Change Password (Strict Auth Limiter for security)
+// Change Password & Account Deletion (Strict Limiters for security)
 home.post('/user/change_pass', authLimiter, security, AuthController.PostChangePassword);
+home.post('/user/delete-account/send-otp', otpLimiter, security, AuthController.SendDeleteAccountOtp);
+home.post('/user/delete-account/confirm', authLimiter, security, AuthController.ConfirmDeleteAccount);
 
 // Customer Quotes
 home.get('/costomer/quote/:id', userActionLimiter, security,

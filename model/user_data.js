@@ -49,6 +49,16 @@ tokenVersion: {
     default: 0
 },
 
+resetPasswordTokenHash: {
+    type: String,
+    default: null
+},
+
+resetPasswordExpiresAt: {
+    type: Date,
+    default: null
+},
+
 }, { timestamps: true });
 
 module.exports = mongoose.model('user_data', userSchema);

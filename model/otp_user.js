@@ -9,6 +9,12 @@ const otpSchema = new mongoose.Schema({
         lowercase: true
     },
 
+    purpose: {
+        type: String,
+        enum: ['signup', 'delete_account', 'reset_password'],
+        default: 'signup'
+    },
+
     hashOtp: {
         type: String,
         required: true
