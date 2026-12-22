@@ -32,20 +32,17 @@ const productVideoSchema = new mongoose.Schema({
     }
 }, { _id: false });
 
+const PRICE_ON_REQUEST_CATEGORIES = new Set([
+    'Automatic Car Washer',
+    'Heavy Vehicle Washing Plant'
+]);
+
 function isPriceRequired() {
     const update = typeof this?.getUpdate === 'function' ? this.getUpdate() : null;
     const category = update
         ? (update.$set?.category ?? update.category)
         : this?.category;
-    return category !== 'Automatic Car Washer';
-}
-
-function isTechSpecRequired() {
-    const update = typeof this?.getUpdate === 'function' ? this.getUpdate() : null;
-    const category = update
-        ? (update.$set?.category ?? update.category)
-        : this?.category;
-    return category !== 'Consumable Items';
+    return !PRICE_ON_REQUEST_CATEGORIES.has(category);
 }
 
 // Define the Main Product Schema
@@ -105,16 +102,16 @@ const productSchema = new mongoose.Schema({
     },
     specifications: {
         type: String,
-        required: [true, 'Product Specifications is required'],
+        required: false,
+        default: '',
         trim: true,
-        minlength: [10, 'Specifications must be at least 10 characters long'],
         maxlength: [5000, 'Specifications cannot exceed 5000 characters']
     },
     technical_specification: {
         type: [techSpecSchema],
         default: [],
         validate: [arrayLimit, 'You can add a maximum of 20 technical specifications'],
-        required: [isTechSpecRequired, 'Product should be atleast 1 specification']
+        required: false
     },
     videos: {
         type: [productVideoSchema],
@@ -155,7 +152,7 @@ function imageLimit(val) {
 
 // Pre-save hook to ensure finalPrice calculation is correct on the server side
 productSchema.pre('save', function() {
-    if (this.category === 'Automatic Car Washer') {
+    if (PRICE_ON_REQUEST_CATEGORIES.has(this.category)) {
         this.price = undefined;
         this.discount = 0;
         this.finalPrice = undefined;

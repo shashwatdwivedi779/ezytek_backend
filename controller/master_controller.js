@@ -5,6 +5,11 @@ const WorkProof = require('../model/work_proof');
 const Quote = require('../model/quote');
 const user_data = require('../model/user_data');
 
+const PRICE_ON_REQUEST_CATEGORIES = new Set([
+    'Automatic Car Washer',
+    'Heavy Vehicle Washing Plant'
+]);
+
 // Helper: Regex के विशेष अक्षरों को सुरक्षित करने के लिए (ReDoS सुरक्षा)
 const escapeRegex = (text) => String(text).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
 
@@ -210,11 +215,11 @@ exports.PostUpload = async (req, res, next) => {
                 .filter(s => s.key || s.value);
         }
 
-        // Save new product (Automatic Car Washer does not require price/finalPrice)
-        const isCarWasher = body.category === 'Automatic Car Washer';
-        const productPrice = isCarWasher ? undefined : (body.price !== undefined && body.price !== '' ? Number(body.price) : undefined);
-        const productDiscount = isCarWasher ? 0 : (body.discount !== undefined && body.discount !== '' ? Number(body.discount) : 0);
-        const productFinalPrice = isCarWasher ? undefined : (body.finalPrice !== undefined && body.finalPrice !== '' ? Number(body.finalPrice) : productPrice);
+        // Save new product (Price-on-request categories do not require price/finalPrice)
+        const isPriceOnRequest = PRICE_ON_REQUEST_CATEGORIES.has(body.category);
+        const productPrice = isPriceOnRequest ? undefined : (body.price !== undefined && body.price !== '' ? Number(body.price) : undefined);
+        const productDiscount = isPriceOnRequest ? 0 : (body.discount !== undefined && body.discount !== '' ? Number(body.discount) : 0);
+        const productFinalPrice = isPriceOnRequest ? undefined : (body.finalPrice !== undefined && body.finalPrice !== '' ? Number(body.finalPrice) : productPrice);
 
         const videos = parseProductVideos(body) || [];
 
@@ -225,7 +230,7 @@ exports.PostUpload = async (req, res, next) => {
             discount: productDiscount,
             finalPrice: productFinalPrice,
             description: body.description,
-            specifications: body.specifications,
+            specifications: typeof body.specifications === 'string' ? body.specifications.trim() : '',
             technical_specification,
             videos,
             images,
@@ -348,14 +353,14 @@ exports.PostUpdateProduct = async (req, res, next) => {
         }
 
         const nextCategory = typeof body.category === 'string' ? body.category.trim() : product.category;
-        const isCarWasher = nextCategory === 'Automatic Car Washer';
+        const isPriceOnRequest = PRICE_ON_REQUEST_CATEGORIES.has(nextCategory);
 
         const videos = parseProductVideos(body);
 
         product.productName = body.productName;
         product.category = nextCategory;
         product.description = body.description;
-        product.specifications = body.specifications;
+        product.specifications = typeof body.specifications === 'string' ? body.specifications.trim() : '';
         product.technical_specification = technical_specification;
         if (videos !== undefined) {
             product.videos = videos;
@@ -364,7 +369,7 @@ exports.PostUpdateProduct = async (req, res, next) => {
         if (main_image) product.main_image = main_image;
         if (images.length > 0) product.images = images;
 
-        if (isCarWasher) {
+        if (isPriceOnRequest) {
             product.price = undefined;
             product.discount = 0;
             product.finalPrice = undefined;

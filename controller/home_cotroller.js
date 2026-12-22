@@ -277,12 +277,16 @@ exports.PostQuote = async (req, res, next) => {
             });
         }
 
-        // 7. Get actual price from database (Automatic Car Washer uses custom quote / on-request pricing)
-        const isCarWasher = product.category === 'Automatic Car Washer' || product.finalPrice === undefined || product.finalPrice === null;
+        // 7. Get actual price from database (Price-on-request categories use custom quote pricing)
+        const isPriceOnRequest =
+            product.category === 'Automatic Car Washer' ||
+            product.category === 'Heavy Vehicle Washing Plant' ||
+            product.finalPrice === undefined ||
+            product.finalPrice === null;
         let unitPrice = null;
         let totalPrice = null;
 
-        if (!isCarWasher) {
+        if (!isPriceOnRequest) {
             unitPrice = Number(product.finalPrice);
 
             if (!Number.isFinite(unitPrice) || unitPrice < 0) {
