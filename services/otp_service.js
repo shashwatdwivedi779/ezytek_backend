@@ -72,7 +72,6 @@ async function sendPasswordResetEmail(email, resetUrl, otp) {
                 <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #1565c0; margin: 14px 0;">
                     ${otp}
                 </div>
-                <p style="color: #666; font-size: 12px; word-break: break-all;">If the button does not work, copy and paste this link into your browser:<br />${resetUrl}</p>
                 <p style="color: #666; font-size: 12px;">This link and code expire in <strong>15 minutes</strong>. If you did not request this, please ignore this email.</p>
             </div>
         `

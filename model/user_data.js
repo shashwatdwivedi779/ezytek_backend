@@ -30,8 +30,16 @@ const userSchema = new mongoose.Schema({
 
     role: {
         type: String,
-        enum: ['Admin', 'Customer'],
+        enum: ['Admin', 'Support Manager', 'Sales Manager', 'Customer'],
         default: 'Customer'
+    },
+
+    roles: {
+        type: [{
+            type: String,
+            enum: ['Admin', 'Support Manager', 'Sales Manager', 'Customer']
+        }],
+        default: ['Customer']
     },
 
     card: [{

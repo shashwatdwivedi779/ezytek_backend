@@ -1,6 +1,75 @@
-
 const jwt = require('jsonwebtoken');
 const Users = require('../model/user_data');
+
+const ALL_ROLES = ['Admin', 'Support Manager', 'Sales Manager', 'Customer'];
+const STAFF_ROLES = ['Admin', 'Support Manager', 'Sales Manager'];
+const ROLE_PRIORITY = ['Admin', 'Support Manager', 'Sales Manager', 'Customer'];
+
+function normalizeRoles(inputRoles, fallbackRole) {
+    const raw = [];
+    if (Array.isArray(inputRoles)) raw.push(...inputRoles);
+    if (typeof fallbackRole === 'string' && fallbackRole.trim()) raw.push(fallbackRole.trim());
+
+    const unique = [];
+    for (const r of raw) {
+        const clean = String(r || '').trim();
+        if (ALL_ROLES.includes(clean) && !unique.includes(clean)) {
+            unique.push(clean);
+        }
+    }
+
+    // If any staff role is assigned, keep staff roles cleanly (drop redundant 'Customer')
+    const staffOnly = unique.filter((r) => STAFF_ROLES.includes(r));
+    if (staffOnly.length > 0) {
+        return staffOnly.sort((a, b) => ROLE_PRIORITY.indexOf(a) - ROLE_PRIORITY.indexOf(b));
+    }
+    return ['Customer'];
+}
+
+function getPrimaryRole(roles) {
+    for (const r of ROLE_PRIORITY) {
+        if (roles.includes(r)) return r;
+    }
+    return 'Customer';
+}
+
+function getPermissionsForRoles(roles) {
+    const has = (r) => roles.includes(r);
+    const isAdmin = has('Admin');
+    const isSupport = has('Support Manager');
+    const isSales = has('Sales Manager');
+    const isStaff = isAdmin || isSupport || isSales;
+
+    return {
+        isAdmin,
+        isSupportManager: isSupport,
+        isSalesManager: isSales,
+        isStaff,
+        canManageProducts: isAdmin,
+        canManageWorkProof: isAdmin,
+        canAssignRoles: isAdmin,
+        canViewCustomers: isAdmin || isSales,
+        canViewQuotes: isAdmin || isSales || isSupport,
+        canManageQuotes: isAdmin || isSales,
+        canViewComplaints: isAdmin || isSupport || isSales,
+        canManageComplaints: isAdmin || isSupport
+    };
+}
+
+function attachRoleInfo(userObj) {
+    if (!userObj) return null;
+    const roles = userObj.isMaster
+        ? ['Admin']
+        : normalizeRoles(userObj.roles, userObj.role);
+    const role = getPrimaryRole(roles);
+    const permissions = getPermissionsForRoles(roles);
+    return {
+        ...userObj,
+        role,
+        roles,
+        permissions
+    };
+}
 
 // 1. Universal Auth Middleware
 // Supports Mobile Bearer Token & Web Cookies
@@ -37,22 +106,21 @@ const auth = async (req, res, next) => {
         );
 
         // Case A: Master Admin
-        // This is a separate authentication flow.
         if (decoded.isMaster && decoded.role === 'Admin') {
-            req.user = {
+            req.user = attachRoleInfo({
                 userName: 'Master Admin',
                 email: decoded.email,
                 role: 'Admin',
+                roles: ['Admin'],
                 isMaster: true
-            };
+            });
 
             req.isLoggedIn = true;
             return next();
         }
 
-        // Case B: Regular Customer or Database Admin
+        // Case B: Regular Customer or Database Staff/Admin
         if (decoded.userId) {
-
             const user = await Users.findById(decoded.userId)
                 .select('-password')
                 .lean();
@@ -67,10 +135,8 @@ const auth = async (req, res, next) => {
                 return next();
             }
 
-            // Token Version Validation
             const currentTokenVersion = user.tokenVersion ?? 0;
 
-            // Reject old tokens or tokens without tokenVersion
             if (
                 !Number.isInteger(decoded.tokenVersion) ||
                 decoded.tokenVersion !== currentTokenVersion
@@ -80,13 +146,12 @@ const auth = async (req, res, next) => {
             }
 
             req.userId = user._id;
-            req.user = user;
+            req.user = attachRoleInfo(user);
             req.tokenVersion = currentTokenVersion;
             req.isLoggedIn = true;
         } else {
             req.authError = 'INVALID_TOKEN';
         }
-
     } catch (err) {
         req.isLoggedIn = false;
         req.userId = null;
@@ -102,16 +167,11 @@ const auth = async (req, res, next) => {
     return next();
 };
 
-
 // 2. Backward Compatibility Middleware
-const userMiddleware = (req, res, next) => {
-    return next();
-};
+const userMiddleware = (req, res, next) => next();
 
-
-// 3. Protected Routes Middleware
+// 3. Protected Routes Middleware (Any authenticated user)
 const security = (req, res, next) => {
-
     if (req.isLoggedIn && req.user) {
         return next();
     }
@@ -132,10 +192,8 @@ const security = (req, res, next) => {
     });
 };
 
-
-// 4. Admin Only Middleware
-const adminOnly = (req, res, next) => {
-
+// 4. Role-based Access Control Middleware (supports multi-role union)
+const requireRoles = (...allowedRoles) => (req, res, next) => {
     if (!req.isLoggedIn || !req.user) {
         return res.status(401).json({
             success: false,
@@ -144,21 +202,37 @@ const adminOnly = (req, res, next) => {
         });
     }
 
-    if (req.user.role !== 'Admin') {
+    const userRoles = Array.isArray(req.user.roles)
+        ? req.user.roles
+        : normalizeRoles(null, req.user.role);
+
+    const allowed = allowedRoles.some((r) => userRoles.includes(r));
+    if (!allowed) {
         return res.status(403).json({
             success: false,
             code: 'FORBIDDEN',
-            message: 'Access Denied: Admin Only'
+            message: `Access Denied: Requires one of [${allowedRoles.join(', ')}]`
         });
     }
 
     return next();
 };
 
+// 5. Shorthand Middlewares
+const adminOnly = requireRoles('Admin');
+const staffOnly = requireRoles('Admin', 'Support Manager', 'Sales Manager');
 
 module.exports = {
+    ALL_ROLES,
+    STAFF_ROLES,
+    normalizeRoles,
+    getPrimaryRole,
+    getPermissionsForRoles,
+    attachRoleInfo,
     auth,
     userMiddleware,
     security,
-    adminOnly
+    requireRoles,
+    adminOnly,
+    staffOnly
 };

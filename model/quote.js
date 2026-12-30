@@ -3,12 +3,27 @@ const mongoose = require('mongoose');
 
 const quoteSchema = new mongoose.Schema({
 
-    // Customer who requested the quote
+    // Public unique Quotation tracking ID (e.g. QT-20261228-7B3E91)
+    quotationId: {
+        type: String,
+        unique: true,
+        sparse: true,
+        trim: true,
+        uppercase: true,
+        index: true
+    },
+
+    // Customer who requested the quote (optional for guest enquiries)
     user: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'user_data',
-        required: true,
+        default: null,
         index: true
+    },
+
+    isGuest: {
+        type: Boolean,
+        default: false
     },
 
     // Product information
@@ -84,7 +99,7 @@ const quoteSchema = new mongoose.Schema({
     // Admin management
     status: {
         type: String,
-        enum: ['Pending', 'Contacted', 'Approved', 'Rejected', 'Completed'],
+        enum: ['Pending', 'Approved'],
         default: 'Pending'
     },
 

@@ -5,7 +5,7 @@ require("dotenv").config({
 
 const multer = require("multer");
 const sharp = require("sharp");
-const { S3Client, PutObjectCommand, DeleteObjectCommand } = require("@aws-sdk/client-s3");
+const { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
 const { randomUUID } = require("crypto");
 
 const REGION = process.env.AWS_REGION || "ap-southeast-2";
@@ -131,14 +131,200 @@ const webpS3Storage = {
     }
 };
 
-// 5. Multer configuration
+// 5. Product Image Multer configuration
 const upload = multer({
     storage: webpS3Storage,
     fileFilter,
     limits: {
-        fileSize: MAX_FILE_BYTES, // 15MB per image (Mobile network ke liye best)
-        files: 15 // Ek baar me maximum 15 files
+        fileSize: MAX_FILE_BYTES, // 15MB per image
+        files: 15
     }
 });
+
+// 6. Secure Complaint Media Upload (Max 5 Images + Max 2 Videos, 15MB Each -> S3 `complaint/` folder)
+const allowedVideoMimeMap = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".3gp": "video/3gpp"
+};
+
+const allowedVideoMimes = new Set([
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
+    "video/3gpp",
+    "video/x-m4v"
+]);
+
+function isValidVideoMagic(buffer, ext) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 12) return false;
+    // WebM / Matroska EBML header: 1A 45 DF A3
+    if (ext === ".webm") {
+        return buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+    }
+    // MP4 / MOV / M4V / 3GP ISO Base Media File Format: "ftyp" at byte offset 4 (or "moov"/"wide"/"mdat" for some MOV)
+    const box = buffer.toString("ascii", 4, 8);
+    return box === "ftyp" || box === "moov" || box === "wide" || box === "free";
+}
+
+const complaintFileFilter = (req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const mime = String(file.mimetype || "").toLowerCase();
+
+    if (file.fieldname === "images") {
+        if (allowedMimeTypes.has(mime) && allowedExtensions.has(ext)) {
+            return cb(null, true);
+        }
+        return cb(new Error("Invalid image format. Only JPG, PNG, WEBP, GIF, and HEIC images are allowed."), false);
+    }
+
+    if (file.fieldname === "videos") {
+        if (allowedVideoMimes.has(mime) && Object.prototype.hasOwnProperty.call(allowedVideoMimeMap, ext)) {
+            return cb(null, true);
+        }
+        return cb(new Error("Invalid video format. Only MP4, MOV, WEBM, and 3GP videos are allowed."), false);
+    }
+
+    return cb(new Error("Unexpected upload field."), false);
+};
+
+const complaintS3Storage = {
+    _handleFile(req, file, cb) {
+        if (!BUCKET) {
+            return cb(new Error("AWS_BUCKET_NAME is not configured."));
+        }
+
+        collectStream(file.stream)
+            .then(async (rawBuffer) => {
+                if (!rawBuffer.length) {
+                    throw new Error("Uploaded file is empty.");
+                }
+                if (rawBuffer.length > MAX_FILE_BYTES) {
+                    throw new Error("Each attachment must be 15 MB or smaller.");
+                }
+
+                if (file.fieldname === "images") {
+                    const finalBuffer = isWebpBuffer(rawBuffer)
+                        ? rawBuffer
+                        : await sharp(rawBuffer, { failOn: "error" })
+                            .rotate()
+                            .webp({ quality: 82, effort: 4 })
+                            .toBuffer();
+
+                    const key = `complaint/images/${Date.now()}-${randomUUID()}.webp`;
+                    await s3.send(
+                        new PutObjectCommand({
+                            Bucket: BUCKET,
+                            Key: key,
+                            Body: finalBuffer,
+                            ContentType: "image/webp",
+                            ContentDisposition: "inline",
+                            CacheControl: "public, max-age=31536000, immutable"
+                        })
+                    );
+
+                    const location = `https://${BUCKET}.s3.${REGION}.amazonaws.com/${key}`;
+                    return cb(null, {
+                        bucket: BUCKET,
+                        key,
+                        location,
+                        contentType: "image/webp",
+                        size: finalBuffer.length
+                    });
+                }
+
+                if (file.fieldname === "videos") {
+                    const ext = path.extname(file.originalname || "").toLowerCase();
+                    const safeExt = Object.prototype.hasOwnProperty.call(allowedVideoMimeMap, ext) ? ext : ".mp4";
+                    if (!isValidVideoMagic(rawBuffer, safeExt)) {
+                        throw new Error("Uploaded video failed security signature verification.");
+                    }
+
+                    const safeContentType = allowedVideoMimeMap[safeExt];
+                    const key = `complaint/videos/${Date.now()}-${randomUUID()}${safeExt}`;
+                    await s3.send(
+                        new PutObjectCommand({
+                            Bucket: BUCKET,
+                            Key: key,
+                            Body: rawBuffer,
+                            ContentType: safeContentType,
+                            ContentDisposition: "inline",
+                            CacheControl: "public, max-age=31536000, immutable"
+                        })
+                    );
+
+                    const location = `https://${BUCKET}.s3.${REGION}.amazonaws.com/${key}`;
+                    return cb(null, {
+                        bucket: BUCKET,
+                        key,
+                        location,
+                        contentType: safeContentType,
+                        size: rawBuffer.length
+                    });
+                }
+
+                throw new Error("Unsupported upload field.");
+            })
+            .catch((err) => cb(err));
+    },
+
+    _removeFile(req, file, cb) {
+        if (!BUCKET || !file?.key) return cb(null);
+        s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: file.key }))
+            .then(() => cb(null))
+            .catch((err) => cb(err));
+    }
+};
+
+const complaintUpload = multer({
+    storage: complaintS3Storage,
+    fileFilter: complaintFileFilter,
+    limits: {
+        fileSize: MAX_FILE_BYTES, // 15MB per image or video
+        files: 7 // max 5 images + 2 videos
+    }
+});
+
+async function deleteS3Keys(keys = []) {
+    if (!BUCKET || !Array.isArray(keys) || keys.length === 0) return;
+    await Promise.allSettled(
+        keys
+            .filter(Boolean)
+            .map((Key) => s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key })))
+    );
+}
+
+async function getComplaintMediaObject(folder, filename, rangeHeader) {
+    if (!BUCKET) {
+        const err = new Error("AWS_BUCKET_NAME is not configured.");
+        err.status = 500;
+        throw err;
+    }
+    if (folder !== "images" && folder !== "videos") {
+        const err = new Error("Invalid media folder.");
+        err.status = 400;
+        throw err;
+    }
+    if (!filename || !/^[a-zA-Z0-9._-]+$/.test(filename) || filename.includes("..")) {
+        const err = new Error("Invalid media filename.");
+        err.status = 400;
+        throw err;
+    }
+
+    const params = {
+        Bucket: BUCKET,
+        Key: `complaint/${folder}/${filename}`
+    };
+    if (rangeHeader && typeof rangeHeader === "string" && /^bytes=\d*-\d*$/.test(rangeHeader.trim())) {
+        params.Range = rangeHeader.trim();
+    }
+    return s3.send(new GetObjectCommand(params));
+}
+
+upload.complaintUpload = complaintUpload;
+upload.deleteS3Keys = deleteS3Keys;
+upload.getComplaintMediaObject = getComplaintMediaObject;
 
 module.exports = upload;

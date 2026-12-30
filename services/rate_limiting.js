@@ -1,10 +1,23 @@
-const rateLimit = require('express-rate-limit');
+const rateLimitModule = require('express-rate-limit');
+const rateLimit = rateLimitModule.rateLimit || rateLimitModule;
+const ipKeyGenerator = rateLimitModule.ipKeyGenerator;
+
+function safeClientIp(req) {
+    const forwarded = req.headers?.['x-forwarded-for'];
+    const firstForwarded = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '';
+    const raw = req.ip || firstForwarded || req.socket?.remoteAddress || req.connection?.remoteAddress || 'unknown';
+    const ip = String(raw || 'unknown').trim() || 'unknown';
+    if (ip === 'unknown') return ip;
+    return typeof ipKeyGenerator === 'function' ? ipKeyGenerator(ip) : ip;
+}
 
 // Reusable helper function taaki har baar same config likhna na pade
 const createLimiter = (windowMinutes, maxRequests, customMessage) => {
     return rateLimit({
         windowMs: windowMinutes * 60 * 1000,
         limit: maxRequests,
+        keyGenerator: (req) => safeClientIp(req),
+        validate: false,
         message: {
             success: false,
             message: customMessage || 'Too many requests, please try again later.'
@@ -42,19 +55,50 @@ const userActionLimiter = createLimiter(
     'You are performing actions too quickly. Please wait a moment.'
 );
 
-// 5. Complaint Limiter (Aapka existing strict limiter)
+// 5. Complaint Limiter (Max 3 complaints per IP per day - anti-spam + S3 abuse protection)
 const complaintLimiter = createLimiter(
-    15, // 15 minutes
-    5,  // Max 5 complaints
-    'Too many complaint requests. Please try again later.'
+    24 * 60, // 24 hours (1 day)
+    3,       // Max 3 complaints per day
+    'Daily complaint limit reached. You can submit a maximum of 3 complaints per day. Please try again tomorrow.'
 );
 
-// 6. Admin Limiter (Dashboard, Uploads, Updates)
+// 6. Guest / Public Quotation Limiter
+const quoteSubmitLimiter = createLimiter(
+    15, // 15 minutes
+    10, // Max 10 quotation submissions per IP per 15 min
+    'Too many quotation requests. Please try again after a few minutes.'
+);
+
+// 7. Public Tracking Limiter (Prevents ID brute-force / enumeration)
+const trackLimiter = createLimiter(
+    15, // 15 minutes
+    30, // Max 30 lookups per IP per 15 min
+    'Too many status check attempts. Please wait a few minutes.'
+);
+
+// 8. Admin / Staff Limiter (Dashboard, Uploads, Updates)
 const adminLimiter = createLimiter(
     15, // 15 minutes
-    200, // Admin ko kaam karne ke liye thodi zyada limit
+    200,
     'Too many admin requests. Please try again later.'
 );
+
+// 9. AI Assistant Chat Limiter (Strictly max 10 messages per user/IP per 24 hours)
+const aiChatLimiter = rateLimit({
+    windowMs: 24 * 60 * 60 * 1000, // 24 hours (1 day)
+    limit: 10,                     // Max 10 messages per day
+    keyGenerator: (req) => (req.isLoggedIn && req.userId ? `u:${String(req.userId)}` : `ip:${safeClientIp(req)}`),
+    validate: false,
+    message: {
+        success: false,
+        code: 'DAILY_LIMIT_REACHED',
+        limit: 10,
+        remaining: 0,
+        message: 'Daily AI chat limit reached (10 messages/day). Please try again tomorrow or chat with our sales team on WhatsApp (+91-9217175025).'
+    },
+    standardHeaders: 'draft-8',
+    legacyHeaders: false
+});
 
 module.exports = {
     publicLimiter,
@@ -62,5 +106,8 @@ module.exports = {
     otpLimiter,
     userActionLimiter,
     complaintLimiter,
-    adminLimiter
+    quoteSubmitLimiter,
+    trackLimiter,
+    adminLimiter,
+    aiChatLimiter
 };

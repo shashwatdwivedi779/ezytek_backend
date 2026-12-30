@@ -5,6 +5,7 @@ const Users = require('../model/user_data');
 const otp_data = require('../model/otp_user');
 const Quote = require('../model/quote');
 const Complaint = require('../model/complaint');
+const { attachRoleInfo } = require('../services/auth');
 const {
     generateOTP,
     hashOTP,
@@ -62,13 +63,17 @@ const issueTokenAndCookie = (res, userId, tokenVersion = 0) => {
 
 
 // Helper: Password हटाकर सुरक्षित User ऑब्जेक्ट बनाने के लिए
-const sanitizeUser = (user) => ({
-    id: user._id,
-    userName: user.userName,
-    email: user.email,
-    city: user.city || '',
-    role: user.role || 'Customer'
-});
+const sanitizeUser = (user) => {
+    const withRoles = attachRoleInfo({
+        id: user._id,
+        userName: user.userName,
+        email: user.email,
+        city: user.city || '',
+        role: user.role || 'Customer',
+        roles: user.roles
+    });
+    return withRoles;
+};
 
 exports.sendOtp = async (req, res, next) => {
     try {
@@ -123,7 +128,6 @@ exports.sendOtp = async (req, res, next) => {
         });
 
     } catch (error) {
-        console.error('Error in sendOtp:', error);
         return res.status(500).json({
             success: false,
             message: 'Unable to send verification OTP. Please try again.'
@@ -193,7 +197,6 @@ exports.verifyOtp = async (req, res, next) => {
         });
 
     } catch (error) {
-        console.error('Error in verifyOtp:', error);
         return res.status(500).json({
             success: false,
             message: 'Something went wrong during verification.'
@@ -319,7 +322,6 @@ exports.PostSignup = async (req, res, next) => {
         });
 
     } catch (error) {
-        console.error('Error in PostSignup:', error);
         return res.status(500).json({
             success: false,
             message: 'Failed to create account. Please try again.'
@@ -381,7 +383,6 @@ exports.PostLogin = async (req, res, next) => {
         });
 
     } catch (error) {
-        console.error('Error in PostLogin:', error);
         return res.status(500).json({
             success: false,
             message: 'An error occurred during sign in. Please try again.'
@@ -420,7 +421,6 @@ exports.Logout = async (req, res) => {
 
     } catch (error) {
 
-        console.error('Error in Logout:', error);
 
         return res.status(500).json({
             success: false,
@@ -532,7 +532,6 @@ exports.PostChangePassword = async (req, res, next) => {
 
     } catch (err) {
 
-        console.error('Error in PostChangePassword:', err);
 
         return res.status(500).json({
             success: false,
@@ -599,7 +598,6 @@ exports.PostForgotPassword = async (req, res) => {
 
         return res.status(200).json(genericResponse);
     } catch (error) {
-        console.error('Error in PostForgotPassword:', error);
         return res.status(500).json({
             success: false,
             message: 'Unable to send password reset email. Please try again.'
@@ -712,7 +710,6 @@ exports.PostResetPassword = async (req, res) => {
             message: 'Password reset successfully! Please sign in with your new password.'
         });
     } catch (error) {
-        console.error('Error in PostResetPassword:', error);
         return res.status(500).json({
             success: false,
             message: 'Unable to reset password. Please try again.'
@@ -767,7 +764,6 @@ exports.SendDeleteAccountOtp = async (req, res) => {
             message: `Account deletion OTP sent to ${email}`
         });
     } catch (error) {
-        console.error('Error in SendDeleteAccountOtp:', error);
         return res.status(500).json({
             success: false,
             message: 'Unable to send account deletion OTP. Please try again.'
@@ -860,7 +856,6 @@ exports.ConfirmDeleteAccount = async (req, res) => {
             message: 'Your account and associated data have been permanently deleted.'
         });
     } catch (error) {
-        console.error('Error in ConfirmDeleteAccount:', error);
         return res.status(500).json({
             success: false,
             message: 'Unable to delete account right now. Please try again.'

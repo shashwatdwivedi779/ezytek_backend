@@ -3,7 +3,9 @@ const jwt = require('jsonwebtoken');
 const Product = require('../model/upload_data');
 const WorkProof = require('../model/work_proof');
 const Quote = require('../model/quote');
+const Complaint = require('../model/complaint');
 const user_data = require('../model/user_data');
+const { ALL_ROLES, attachRoleInfo, getPrimaryRole, normalizeRoles } = require('../services/auth');
 
 const PRICE_ON_REQUEST_CATEGORIES = new Set([
     'Automatic Car Washer',
@@ -73,30 +75,43 @@ const issueAdminToken = (res, payload) => {
     return token;
 };
 
-// ─── Admin Dashboard Overview ───────────────────────────────────────────────
+// ─── Staff / Admin Dashboard Overview ───────────────────────────────────────
 exports.GetMaster = async (req, res, next) => {
     try {
-        const [totalProducts, totalCustomers, totalQuotes, pendingQuotes] = await Promise.all([
+        const [
+            totalProducts,
+            totalCustomers,
+            totalQuotes,
+            pendingQuotes,
+            totalComplaints,
+            pendingComplaints,
+            inProgressComplaints
+        ] = await Promise.all([
             Product.countDocuments(),
-            user_data.countDocuments({ role: 'Customer' }),
+            user_data.countDocuments(),
             Quote.countDocuments(),
-            Quote.countDocuments({ status: 'Pending' })
+            Quote.countDocuments({ status: 'Pending' }),
+            Complaint.countDocuments(),
+            Complaint.countDocuments({ status: 'Pending' }),
+            Complaint.countDocuments({ status: { $in: ['In Progress', 'Under Review'] } })
         ]);
 
         return res.status(200).json({
             success: true,
             data: {
-                admin: req.user || { role: 'Admin' },
+                admin: attachRoleInfo(req.user || { role: 'Admin', roles: ['Admin'] }),
                 stats: {
                     totalProducts,
                     totalCustomers,
                     totalQuotes,
-                    pendingQuotes
+                    pendingQuotes,
+                    totalComplaints,
+                    pendingComplaints,
+                    inProgressComplaints
                 }
             }
         });
     } catch (err) {
-        console.error('Error in GetMaster:', err);
         next(err);
     }
 };
@@ -117,7 +132,6 @@ exports.AdminLogin = async (req, res, next) => {
         const masterPass = String(process.env.MASTER_PASS || '');
 
         if (!masterId || !masterPass) {
-            console.error('MASTER_ID or MASTER_PASS is not configured in .env');
             return res.status(500).json({
                 success: false,
                 message: 'Server authentication configuration error.'
@@ -137,7 +151,7 @@ exports.AdminLogin = async (req, res, next) => {
         // डेटाबेस में Admin अकाउंट ढूंढें (यदि मौजूद हो), वरना मास्टर पेलोड बनाएं
         const adminUser = await user_data.findOne({ email: normalizedEmail }).select('-password').lean();
         const tokenPayload = adminUser
-            ? { userId: adminUser._id, role: 'Admin' }
+            ? { userId: adminUser._id, role: 'Admin', tokenVersion: adminUser.tokenVersion ?? 0 }
             : { role: 'Admin', isMaster: true, email: normalizedEmail };
 
         const token = issueAdminToken(res, tokenPayload);
@@ -146,15 +160,16 @@ exports.AdminLogin = async (req, res, next) => {
             success: true,
             message: 'Admin login successful!',
             token,
-            user: adminUser || {
+            user: attachRoleInfo(adminUser || {
                 userName: 'Master Admin',
                 email: normalizedEmail,
-                role: 'Admin'
-            }
+                role: 'Admin',
+                roles: ['Admin'],
+                isMaster: true
+            })
         });
 
     } catch (error) {
-        console.error('Error in AdminLogin:', error);
         return res.status(500).json({
             success: false,
             message: 'An error occurred during admin sign in. Please try again.'
@@ -246,7 +261,6 @@ exports.PostUpload = async (req, res, next) => {
         });
 
     } catch (err) {
-        console.error('Error in PostUpload:', err);
         const errorMessages = err.name === 'ValidationError'
             ? Object.values(err.errors).map(e => e.message)
             : [err.message || 'Failed to upload product. Please check your inputs.'];
@@ -283,7 +297,6 @@ exports.GetUpdateProduct = async (req, res, next) => {
             data: product
         });
     } catch (err) {
-        console.error('Error in GetUpdateProduct:', err);
         next(err);
     }
 };
@@ -393,7 +406,6 @@ exports.PostUpdateProduct = async (req, res, next) => {
             data: updatedProduct
         });
     } catch (err) {
-        console.error('Error in PostUpdateProduct:', err);
         const errorMessages = err.name === 'ValidationError'
             ? Object.values(err.errors).map(e => e.message)
             : [err.message || 'Failed to update product.'];
@@ -418,7 +430,6 @@ exports.GetAddWorkProof = async (req, res, next) => {
             data: proofs
         });
     } catch (err) {
-        console.error('Error in GetAddWorkProof:', err);
         next(err);
     }
 };
@@ -455,7 +466,6 @@ exports.PostWorkProof = async (req, res, next) => {
             data: newProof
         });
     } catch (err) {
-        console.error('Error in PostWorkProof:', err);
         next(err);
     }
 };
@@ -483,26 +493,87 @@ exports.DeleteWorkProof = async (req, res, next) => {
             message: 'Work proof deleted successfully.'
         });
     } catch (err) {
-        console.error('Error in DeleteWorkProof:', err);
         next(err);
     }
 };
 
-// ─── Customers List ─────────────────────────────────────────────────────────
+// ─── Registered Users & Customers List ─────────────────────────────────────
 exports.GetCostomer = async (req, res, next) => {
     try {
-        const customers = await user_data.find({ role: 'Customer' })
+        const users = await user_data.find({})
             .select('-password')
             .sort({ createdAt: -1 })
             .lean();
 
+        const enriched = users.map((u) => attachRoleInfo(u));
+
         return res.status(200).json({
             success: true,
-            count: customers.length,
-            data: customers
+            count: enriched.length,
+            data: enriched
         });
     } catch (err) {
-        console.error('Error in GetCostomer:', err);
+        next(err);
+    }
+};
+
+// ─── Admin Only: Assign / Update Multiple Roles for a Registered User ──────
+exports.UpdateUserRoles = async (req, res, next) => {
+    try {
+        const targetId = req.params.id;
+        if (!targetId || !mongoose.Types.ObjectId.isValid(targetId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid User ID.'
+            });
+        }
+
+        const rawRoles = req.body?.roles;
+        if (!Array.isArray(rawRoles) || rawRoles.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: `Please select at least one valid role: ${ALL_ROLES.join(', ')}`
+            });
+        }
+
+        const invalid = rawRoles.filter((r) => !ALL_ROLES.includes(String(r || '').trim()));
+        if (invalid.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: `Invalid role(s): ${invalid.join(', ')}`
+            });
+        }
+
+        const nextRoles = normalizeRoles(rawRoles, null);
+        const nextPrimaryRole = getPrimaryRole(nextRoles);
+
+        // Prevent logged-in DB Admin from removing their own Admin role
+        if (req.userId && String(req.userId) === String(targetId) && !nextRoles.includes('Admin')) {
+            return res.status(400).json({
+                success: false,
+                message: 'You cannot remove your own Admin role.'
+            });
+        }
+
+        const updatedUser = await user_data.findByIdAndUpdate(
+            targetId,
+            { roles: nextRoles, role: nextPrimaryRole },
+            { returnDocument: 'after', runValidators: true }
+        ).select('-password').lean();
+
+        if (!updatedUser) {
+            return res.status(404).json({
+                success: false,
+                message: 'User not found.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: `Roles updated to ${nextRoles.join(', ')}`,
+            data: attachRoleInfo(updatedUser)
+        });
+    } catch (err) {
         next(err);
     }
 };
@@ -519,7 +590,7 @@ exports.GetAllQuotes = async (req, res, next) => {
 
         // Build dynamic query
         let query = {};
-        const validStatuses = ['Pending', 'Contacted', 'Approved', 'Rejected', 'Completed'];
+        const validStatuses = ['Pending', 'Approved'];
         if (status && status !== 'all' && validStatuses.includes(status)) {
             query.status = status;
         }
@@ -527,6 +598,7 @@ exports.GetAllQuotes = async (req, res, next) => {
         if (search) {
             const searchRegex = new RegExp(escapeRegex(search), 'i');
             query.$or = [
+                { quotationId: searchRegex },
                 { productName: searchRegex },
                 { name: searchRegex },
                 { companyName: searchRegex },
@@ -570,7 +642,6 @@ exports.GetAllQuotes = async (req, res, next) => {
             data: normalizedQuotes
         });
     } catch (err) {
-        console.error('Error in GetAllQuotes:', err);
         next(err);
     }
 };
@@ -606,7 +677,6 @@ exports.GetQuoteDetails = async (req, res, next) => {
             }
         });
     } catch (err) {
-        console.error('Error in GetQuoteDetails:', err);
         next(err);
     }
 };
@@ -624,7 +694,7 @@ exports.PostUpdateQuoteStatus = async (req, res, next) => {
             });
         }
 
-        const validStatuses = ['Pending', 'Contacted', 'Approved', 'Rejected', 'Completed'];
+        const validStatuses = ['Pending', 'Approved'];
         if (!validStatuses.includes(status)) {
             return res.status(400).json({
                 success: false,
@@ -656,7 +726,6 @@ exports.PostUpdateQuoteStatus = async (req, res, next) => {
             data: updatedQuote
         });
     } catch (err) {
-        console.error('Error in PostUpdateQuoteStatus:', err);
         return res.status(500).json({
             success: false,
             message: err.message || 'Failed to update quote status.'
@@ -689,7 +758,6 @@ exports.DeleteQuote = async (req, res, next) => {
             message: `Quote #${quoteId.slice(-6).toUpperCase()} was permanently removed.`
         });
     } catch (err) {
-        console.error('Error in DeleteQuote:', err);
         return res.status(500).json({
             success: false,
             message: err.message || 'Failed to delete quote.'

@@ -1,9 +1,90 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Product = require('../model/upload_data');
 const Quote = require('../model/quote');
 const user_data = require('../model/user_data');
 const WorkProof = require('../model/work_proof');
-const Complaint = require('../model/complaint') ;
+const Complaint = require('../model/complaint');
+const { attachRoleInfo } = require('../services/auth');
+const upload = require('../services/multer');
+
+const COMPLAINT_STATUSES = ['Pending', 'In Progress', 'Resolved', 'Rejected'];
+
+function generateTrackingId(prefix) {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+    return `${prefix}-${y}${m}${d}-${rand}`;
+}
+
+async function generateUniqueComplaintId() {
+    for (let i = 0; i < 6; i += 1) {
+        const candidate = generateTrackingId('CMP');
+        const exists = await Complaint.exists({ complaintId: candidate });
+        if (!exists) return candidate;
+    }
+    return `CMP-${Date.now().toString(36).toUpperCase()}`;
+}
+
+async function generateUniqueQuotationId() {
+    for (let i = 0; i < 6; i += 1) {
+        const candidate = generateTrackingId('QT');
+        const exists = await Quote.exists({ quotationId: candidate });
+        if (!exists) return candidate;
+    }
+    return `QT-${Date.now().toString(36).toUpperCase()}`;
+}
+
+function normalizeComplaintStatus(status) {
+    if (status === 'Under Review') return 'In Progress';
+    return COMPLAINT_STATUSES.includes(status) ? status : 'Pending';
+}
+
+function maskName(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return 'Customer';
+    if (clean.length <= 2) return clean[0] + '*';
+    return clean[0] + '*'.repeat(Math.min(clean.length - 2, 5)) + clean[clean.length - 1];
+}
+
+function maskPhone(phone) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (digits.length < 4) return '******';
+    return '*'.repeat(Math.max(4, digits.length - 4)) + digits.slice(-4);
+}
+
+function resolveComplaintMediaPath(item) {
+    const raw = typeof item === 'string' ? item : (item?.key || item?.url || '');
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    // Match S3 key or full S3 URL pointing to complaint/images/<file> or complaint/videos/<file>
+    const match = trimmed.match(/(?:^|\/)complaint\/(images|videos)\/([a-zA-Z0-9._-]+)(?:\?.*)?$/);
+    if (match) {
+        return `/media/complaint/${match[1]}/${match[2]}`;
+    }
+    return trimmed;
+}
+
+function normalizeComplaintDoc(doc) {
+    if (!doc) return doc;
+    const rawImages = Array.isArray(doc.attachments?.images) ? doc.attachments.images : [];
+    const rawVideos = Array.isArray(doc.attachments?.videos) ? doc.attachments.videos : [];
+    return {
+        ...doc,
+        complaintId: doc.complaintId || String(doc._id).slice(-8).toUpperCase(),
+        status: normalizeComplaintStatus(doc.status),
+        customerName: doc.customerName || doc.userId?.userName || '',
+        customerEmail: doc.customerEmail || doc.userId?.email || '',
+        customerPhone: doc.customerPhone || '',
+        customerAddress: doc.customerAddress || doc.userId?.city || '',
+        attachments: {
+            images: rawImages.map(resolveComplaintMediaPath).filter(Boolean),
+            videos: rawVideos.map(resolveComplaintMediaPath).filter(Boolean)
+        }
+    };
+}
 
 async function returnData(category) {
     return await Product.find({
@@ -41,7 +122,6 @@ exports.GetHome = async (req, res) => {
         });
 
     } catch (err) {
-        console.error('Error Fetching Products:', err);
         return res.status(500).json({
             success: false,
             message: 'Failed to fetch home products'
@@ -78,7 +158,6 @@ exports.GetDetails = async (req, res) => {
             }
         });
     } catch (err) {
-        console.error('Error in GetDetails:', err);
         return res.status(500).json({
             success: false,
             message: 'Internal Server Error'
@@ -96,16 +175,18 @@ exports.GetUser = async (req, res, next) => {
             });
         }
 
-        const user = req.user;
+        const user = attachRoleInfo(req.user);
         let stats = null;
 
-        if (user.role === 'Admin') {
-            const [totalProducts, totalCustomers, totalOrders] = await Promise.all([
+        if (user?.permissions?.isStaff) {
+            const [totalProducts, totalCustomers, totalOrders, totalComplaints, pendingComplaints] = await Promise.all([
                 Product.countDocuments(),
-                user_data.countDocuments({ role: 'Customer' }),
-                Quote.countDocuments()
+                user_data.countDocuments(),
+                Quote.countDocuments(),
+                Complaint.countDocuments(),
+                Complaint.countDocuments({ status: 'Pending' })
             ]);
-            stats = { totalProducts, totalCustomers, totalOrders };
+            stats = { totalProducts, totalCustomers, totalOrders, totalComplaints, pendingComplaints };
         }
 
         return res.status(200).json({
@@ -136,7 +217,6 @@ exports.GetAllProducts = async (req, res) => {
             data: products
         });
     } catch (err) {
-        console.error('Error in GetAllProducts:', err);
         return res.status(500).json({
             success: false,
             message: 'Failed to load products. Please try again.'
@@ -170,21 +250,12 @@ exports.GetQuote = async (req, res, next) => {
         // If accessed without an ID, return user's submitted quotes
         return exports.GetQuotes(req, res, next);
     } catch (err) {
-        console.error('Error in GetQuote:', err);
         next(err);
     }
 };
 
 exports.PostQuote = async (req, res, next) => {
     try {
-        if (!req.userId) {
-            return res.status(401).json({
-                success: false,
-                code: 'UNAUTHORIZED',
-                message: 'Unauthorized: Please login first'
-            });
-        }
-
         const {
             productId,
             quantity,
@@ -193,7 +264,7 @@ exports.PostQuote = async (req, res, next) => {
             email,
             phone,
             message
-        } = req.body;
+        } = req.body || {};
 
         // 1. Validate Product ID
         if (!productId || !mongoose.isValidObjectId(productId)) {
@@ -213,7 +284,7 @@ exports.PostQuote = async (req, res, next) => {
         }
 
         // 3. Validate Email
-        const customerEmail = String(email || '').trim().toLowerCase();
+        const customerEmail = String(email || req.user?.email || '').trim().toLowerCase();
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
         if (customerEmail.length > 254 || !emailRegex.test(customerEmail)) {
@@ -233,7 +304,7 @@ exports.PostQuote = async (req, res, next) => {
         }
 
         // 5. Validate required name & optional message
-        const customerName = String(name ?? companyName ?? '').trim();
+        const customerName = String(name ?? companyName ?? req.user?.userName ?? '').trim();
         const customerMessage = String(message || '').trim();
 
         if (!customerName) {
@@ -257,18 +328,12 @@ exports.PostQuote = async (req, res, next) => {
             });
         }
 
-        // 6. Fetch user & actual product from database in parallel
+        // 6. Fetch product (and optional logged-in user)
+        const isAuthenticatedUser = Boolean(req.isLoggedIn && req.userId && mongoose.isValidObjectId(req.userId));
         const [userData, product] = await Promise.all([
-            user_data.findById(req.userId),
+            isAuthenticatedUser ? user_data.findById(req.userId) : Promise.resolve(null),
             Product.findById(productId)
         ]);
-
-        if (!userData) {
-            return res.status(404).json({
-                success: false,
-                message: 'User not found'
-            });
-        }
 
         if (!product) {
             return res.status(404).json({
@@ -307,9 +372,12 @@ exports.PostQuote = async (req, res, next) => {
             }
         }
 
-        // 9. Save quote
+        // 9. Generate unique Quotation ID and save quote (works for both guests and registered users)
+        const quotationId = await generateUniqueQuotationId();
         const newQuote = await Quote.create({
-            user: req.userId,
+            quotationId,
+            user: userData ? userData._id : null,
+            isGuest: !userData,
             product: product._id,
             productName: product.productName,
             unitPrice,
@@ -321,15 +389,17 @@ exports.PostQuote = async (req, res, next) => {
             message: customerMessage
         });
 
-        // Product ID ko save kiya user ke DB me
-        await user_data.findByIdAndUpdate(req.userId, {
-            $push: { brought: product._id }
-        });
+        if (userData) {
+            await user_data.findByIdAndUpdate(userData._id, {
+                $push: { brought: product._id }
+            });
+        }
 
         // 10. Success response
         return res.status(201).json({
             success: true,
             message: 'Quote Request Submitted Successfully',
+            quotationId,
             data: newQuote
         });
 
@@ -382,7 +452,6 @@ exports.GetCard = async (req, res, next) => {
         });
 
     } catch (error) {
-        console.error('Error in GetCard:', error);
         next(error);
     }
 };
@@ -437,7 +506,6 @@ exports.PostCard = async (req, res, next) => {
         });
 
     } catch (error) {
-        console.error('Error in PostCard:', error);
         next(error);
     }
 };
@@ -494,7 +562,6 @@ exports.DeleteCart = async (req, res, next) => {
         });
 
     } catch (error) {
-        console.error('Error in DeleteCart:', error);
         next(error);
     }
 };
@@ -545,7 +612,6 @@ exports.GetQuotes = async (req, res, next) => {
         });
 
     } catch (error) {
-        console.error('Error in GetQuotes:', error);
         next(error);
     }
 };
@@ -618,29 +684,119 @@ exports.GetSetup = (req, res) => {
 
 
 exports.PostComplaint = async (req, res) => {
+    const uploadedImages = Array.isArray(req.files?.images) ? req.files.images : [];
+    const uploadedVideos = Array.isArray(req.files?.videos) ? req.files.videos : [];
+    const uploadedKeys = [
+        ...uploadedImages.map((f) => f.key),
+        ...uploadedVideos.map((f) => f.key)
+    ].filter(Boolean);
+
+    const cleanupUploads = async () => {
+        if (uploadedKeys.length > 0 && typeof upload.deleteS3Keys === 'function') {
+            await upload.deleteS3Keys(uploadedKeys);
+        }
+    };
+
     try {
+        const body = req.body || {};
+        const isAuthenticatedUser = Boolean(req.isLoggedIn && req.userId && mongoose.isValidObjectId(req.userId));
+        const loggedInUser = isAuthenticatedUser ? req.user : null;
+
+        const customerPhone = String(body.customerPhone || body.phone || body.mobile || '').trim();
+        const customerName = String(body.customerName || body.name || loggedInUser?.userName || '').trim();
+        const customerEmail = String(body.customerEmail || body.email || loggedInUser?.email || '').trim().toLowerCase();
+        const customerAddress = String(body.customerAddress || body.address || loggedInUser?.city || '').trim();
+
+        // Mobile number is mandatory for ALL users (registered & unregistered)
+        if (!/^\+?[0-9\s()-]{7,20}$/.test(customerPhone)) {
+            await cleanupUploads();
+            return res.status(400).json({
+                success: false,
+                message: 'Please enter a valid mobile number.'
+            });
+        }
+
+        // Unregistered (guest) users must also provide Name, Email, and Address
+        if (!isAuthenticatedUser) {
+            if (!customerName || customerName.length < 2) {
+                await cleanupUploads();
+                return res.status(400).json({
+                    success: false,
+                    message: 'Name is required for unregistered complaints.'
+                });
+            }
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail) || customerEmail.length > 254) {
+                await cleanupUploads();
+                return res.status(400).json({
+                    success: false,
+                    message: 'Please enter a valid email address.'
+                });
+            }
+            if (!customerAddress || customerAddress.length < 3) {
+                await cleanupUploads();
+                return res.status(400).json({
+                    success: false,
+                    message: 'Address is required for unregistered complaints.'
+                });
+            }
+        }
+
+        if (uploadedImages.length > 5) {
+            await cleanupUploads();
+            return res.status(400).json({
+                success: false,
+                message: 'Maximum 5 images are allowed per complaint.'
+            });
+        }
+        if (uploadedVideos.length > 2) {
+            await cleanupUploads();
+            return res.status(400).json({
+                success: false,
+                message: 'Maximum 2 videos are allowed per complaint.'
+            });
+        }
+
+        const complaintType = String(body.complaintType || 'Product / Parts Issue').trim();
+        const productNumber = String(body.productNumber || body.quotationId || '').trim();
+        const complaintId = await generateUniqueComplaintId();
 
         const complaint = await Complaint.create({
-            userId: req.userId,
-
-            complaintType: req.body.complaintType,
-            productCategory: req.body.productCategory,
-            productName: req.body.productName,
-            quotationId: req.body.quotationId,
-            description: req.body.description
-
-            // Status automatically Pending rahega
+            complaintId,
+            userId: isAuthenticatedUser ? req.userId : null,
+            isGuest: !isAuthenticatedUser,
+            customerName,
+            customerEmail,
+            customerPhone,
+            customerAddress,
+            complaintType,
+            productCategory: body.productCategory ? String(body.productCategory).trim() : undefined,
+            productName: body.productName ? String(body.productName).trim() : undefined,
+            quotationId: productNumber || undefined,
+            description: String(body.description || '').trim(),
+            attachments: {
+                images: uploadedImages.map((f) => ({
+                    url: f.location,
+                    key: f.key,
+                    size: f.size || 0
+                })),
+                videos: uploadedVideos.map((f) => ({
+                    url: f.location,
+                    key: f.key,
+                    contentType: f.contentType || 'video/mp4',
+                    size: f.size || 0
+                }))
+            }
         });
 
         return res.status(201).json({
             success: true,
-            message: "Complaint Registered Successfully",
-            complaint
+            message: 'Complaint Registered Successfully',
+            complaintId,
+            complaint: normalizeComplaintDoc(complaint.toObject())
         });
 
     } catch (error) {
-
-        console.error("PostComplaint Error:", error);
+        await cleanupUploads();
 
         return res.status(
             error.name === 'ValidationError' ? 400 : 500
@@ -648,45 +804,32 @@ exports.PostComplaint = async (req, res) => {
             success: false,
             message: error.name === 'ValidationError'
                 ? error.message
-                : "Internal Server Error"
+                : 'Internal Server Error'
         });
     }
 };
 
 exports.GetMyComplaints = async (req, res) => {
     try {
-
-        const page = Math.max(
-            1,
-            parseInt(req.query.page) || 1
-        );
-
-        const limit = Math.min(
-            50,
-            Math.max(1, parseInt(req.query.limit) || 10)
-        );
-
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
         const skip = (page - 1) * limit;
 
-        const [complaints, totalComplaints] = await Promise.all([
+        const filter = req.user?.email
+            ? { $or: [{ userId: req.userId }, { customerEmail: String(req.user.email).toLowerCase() }] }
+            : { userId: req.userId };
 
-            Complaint.find({
-                userId: req.userId
-            })
+        const [complaints, totalComplaints] = await Promise.all([
+            Complaint.find(filter)
                 .sort({ createdAt: -1 })
                 .skip(skip)
                 .limit(limit)
                 .lean(),
-
-            Complaint.countDocuments({
-                userId: req.userId
-            })
-
+            Complaint.countDocuments(filter)
         ]);
 
         return res.status(200).json({
             success: true,
-
             pagination: {
                 currentPage: page,
                 limit,
@@ -695,57 +838,56 @@ exports.GetMyComplaints = async (req, res) => {
                 hasNextPage: page * limit < totalComplaints,
                 hasPrevPage: page > 1
             },
-
-            complaints
+            complaints: complaints.map(normalizeComplaintDoc)
         });
 
     } catch (error) {
-
-        console.error("GetMyComplaints Error:", error);
-
         return res.status(500).json({
             success: false,
-            message: "Internal Server Error"
+            message: 'Internal Server Error'
         });
     }
-};  
+};
 
 exports.GetComplaint = async (req, res) => {
-
     try {
-
-        // 1. Get pagination values from query parameters
         const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
-        const limit = Math.min(
-            50,
-            Math.max(1, Number.parseInt(req.query.limit, 10) || 10)
-        );
-
-        // 2. Calculate how many documents to skip
+        const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
         const skip = (page - 1) * limit;
 
-        // 3. Fetch complaints and total count
-        const [complaints, totalComplaints] = await Promise.all([
+        const query = {};
+        const statusParam = req.query.status ? String(req.query.status).trim() : '';
+        if (statusParam && statusParam !== 'All' && COMPLAINT_STATUSES.includes(statusParam)) {
+            query.status = statusParam === 'In Progress' ? { $in: ['In Progress', 'Under Review'] } : statusParam;
+        }
+        const search = req.query.search ? String(req.query.search).trim() : '';
+        if (search) {
+            const safeRegex = new RegExp(search.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&'), 'i');
+            query.$or = [
+                { complaintId: safeRegex },
+                { customerName: safeRegex },
+                { customerEmail: safeRegex },
+                { customerPhone: safeRegex },
+                { productName: safeRegex },
+                { quotationId: safeRegex },
+                { description: safeRegex }
+            ];
+        }
 
-            Complaint.find()
+        const [complaints, totalComplaints] = await Promise.all([
+            Complaint.find(query)
                 .populate('userId', 'userName email city')
                 .sort({ createdAt: -1 })
                 .skip(skip)
                 .limit(limit)
                 .lean(),
-
-            Complaint.countDocuments()
-
+            Complaint.countDocuments(query)
         ]);
 
-        // 4. Calculate total pages
         const totalPages = Math.ceil(totalComplaints / limit);
 
-        // 5. Send response
-        res.status(200).json({
-
+        return res.status(200).json({
             success: true,
-
             pagination: {
                 currentPage: page,
                 limit,
@@ -754,105 +896,243 @@ exports.GetComplaint = async (req, res) => {
                 hasNextPage: page < totalPages,
                 hasPrevPage: page > 1
             },
-
-            complaints
-
+            complaints: complaints.map(normalizeComplaintDoc)
         });
-
     } catch (error) {
-
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: error.message
         });
-
     }
-
-}
+};
 
 exports.UserComplaint = async (req, res) => {
-
     try {
+        const param = String(req.params.id || '').trim();
+        let complaint = null;
 
-        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-    return res.status(400).json({
-        success: false,
-        message: "Invalid Complaint ID"
-    });
-}
-
-        const complaint = await Complaint.findById(req.params.id)
-            .populate('userId', 'userName email city')
-            .lean();
+        if (mongoose.Types.ObjectId.isValid(param)) {
+            complaint = await Complaint.findById(param)
+                .populate('userId', 'userName email city')
+                .lean();
+        }
+        if (!complaint) {
+            complaint = await Complaint.findOne({ complaintId: param.toUpperCase() })
+                .populate('userId', 'userName email city')
+                .lean();
+        }
 
         if (!complaint) {
             return res.status(404).json({
                 success: false,
-                message: "Complaint Not Found"
+                message: 'Complaint Not Found'
             });
         }
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
-            complaint
+            complaint: normalizeComplaintDoc(complaint)
         });
-
     } catch (error) {
-
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: error.message
         });
-
     }
-
-} ;
+};
 
 exports.UpdateComplaintStatus = async (req, res) => {
     try {
-        const { status } = req.body;
+        const { status, resolutionNote } = req.body || {};
 
-        const allowedStatus = [
-            "Pending",
-            "Under Review",
-            "In Progress",
-            "Resolved",
-            "Rejected"
-        ];
-
-        if (!allowedStatus.includes(status)) {
+        if (!COMPLAINT_STATUSES.includes(status)) {
             return res.status(400).json({
                 success: false,
-                message: "Invalid Complaint Status"
+                message: `Invalid Complaint Status. Allowed: ${COMPLAINT_STATUSES.join(', ')}`
             });
         }
 
-        const complaint = await Complaint.findByIdAndUpdate(
-    req.params.id,
-    { status },
-    {
-        returnDocument: 'after',
-        runValidators: true
-    }
-);
+        const updatePayload = {
+            status,
+            updatedBy: req.user?.email || req.user?.userName || 'Staff'
+        };
+        if (typeof resolutionNote !== 'undefined') {
+            updatePayload.resolutionNote = String(resolutionNote || '').trim().slice(0, 1000);
+        }
+
+        const filter = mongoose.Types.ObjectId.isValid(req.params.id)
+            ? { _id: req.params.id }
+            : { complaintId: String(req.params.id || '').trim().toUpperCase() };
+
+        const complaint = await Complaint.findOneAndUpdate(
+            filter,
+            updatePayload,
+            {
+                returnDocument: 'after',
+                runValidators: true
+            }
+        ).populate('userId', 'userName email city').lean();
 
         if (!complaint) {
             return res.status(404).json({
                 success: false,
-                message: "Complaint Not Found"
+                message: 'Complaint Not Found'
             });
         }
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
-            message: "Complaint Status Updated Successfully",
-            complaint
+            message: 'Complaint Status Updated Successfully',
+            complaint: normalizeComplaintDoc(complaint)
         });
 
     } catch (error) {
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: error.message
+        });
+    }
+};
+
+// Public Rate-Limited Tracking by Unique Complaint ID (CMP-...)
+exports.TrackComplaint = async (req, res) => {
+    try {
+        const rawId = String(req.params.id || '').trim().toUpperCase();
+        if (!rawId || rawId.length < 4 || rawId.length > 40) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please enter a valid Complaint ID (e.g. CMP-20261228-A1B2C3).'
+            });
+        }
+
+        let complaint = await Complaint.findOne({ complaintId: rawId })
+            .populate('userId', 'userName')
+            .lean();
+
+        if (!complaint && mongoose.Types.ObjectId.isValid(rawId.toLowerCase())) {
+            complaint = await Complaint.findById(rawId.toLowerCase())
+                .populate('userId', 'userName')
+                .lean();
+        }
+
+        if (!complaint) {
+            return res.status(404).json({
+                success: false,
+                message: 'No complaint found with that Complaint ID.'
+            });
+        }
+
+        const normalized = normalizeComplaintDoc(complaint);
+        return res.status(200).json({
+            success: true,
+            data: {
+                complaintId: normalized.complaintId,
+                status: normalized.status,
+                complaintType: normalized.complaintType,
+                productCategory: normalized.productCategory || '',
+                productName: normalized.productName || '',
+                productNumber: normalized.quotationId || '',
+                description: normalized.description,
+                resolutionNote: normalized.resolutionNote || '',
+                attachments: normalized.attachments,
+                customerName: maskName(normalized.customerName),
+                customerPhone: maskPhone(normalized.customerPhone),
+                createdAt: normalized.createdAt,
+                updatedAt: normalized.updatedAt
+            }
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Could not look up complaint status.'
+        });
+    }
+};
+
+// Public Rate-Limited Tracking by Unique Quotation ID (QT-...)
+exports.TrackQuotation = async (req, res) => {
+    try {
+        const rawId = String(req.params.id || '').trim().toUpperCase();
+        if (!rawId || rawId.length < 4 || rawId.length > 40) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please enter a valid Quotation ID (e.g. QT-20261228-A1B2C3).'
+            });
+        }
+
+        let quote = await Quote.findOne({ quotationId: rawId }).lean();
+        if (!quote && mongoose.Types.ObjectId.isValid(rawId.toLowerCase())) {
+            quote = await Quote.findById(rawId.toLowerCase()).lean();
+        }
+
+        if (!quote) {
+            return res.status(404).json({
+                success: false,
+                message: 'No quotation found with that Quotation ID.'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                quotationId: quote.quotationId || String(quote._id).slice(-8).toUpperCase(),
+                status: quote.status || 'Pending',
+                productName: quote.productName,
+                quantity: quote.quantity,
+                unitPrice: quote.unitPrice ?? null,
+                totalPrice: quote.totalPrice ?? null,
+                adminNotes: quote.adminNotes || '',
+                name: maskName(quote.name || quote.companyName),
+                phone: maskPhone(quote.phone),
+                createdAt: quote.createdAt,
+                updatedAt: quote.updatedAt
+            }
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Could not look up quotation status.'
+        });
+    }
+};
+
+// Secure S3 Media Proxy for Complaint Images & Videos (works even when S3 `complaint/` prefix is private)
+exports.GetComplaintMedia = async (req, res) => {
+    try {
+        const { folder, filename } = req.params;
+        const s3Response = await upload.getComplaintMediaObject(folder, filename, req.headers.range);
+
+        const contentType = s3Response.ContentType || (folder === 'images' ? 'image/webp' : 'video/mp4');
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', 'inline');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+
+        if (s3Response.ContentLength != null) {
+            res.setHeader('Content-Length', String(s3Response.ContentLength));
+        }
+        if (s3Response.ContentRange) {
+            res.setHeader('Content-Range', s3Response.ContentRange);
+            res.status(206);
+        } else {
+            res.status(200);
+        }
+
+        if (s3Response.Body && typeof s3Response.Body.pipe === 'function') {
+            s3Response.Body.on('error', () => {
+                if (!res.headersSent) res.status(500).end();
+            });
+            s3Response.Body.pipe(res);
+            return;
+        }
+
+        const bytes = await s3Response.Body.transformToByteArray();
+        res.end(Buffer.from(bytes));
+    } catch (error) {
+        const status = error?.status || (error?.$metadata?.httpStatusCode === 404 || error?.name === 'NoSuchKey' ? 404 : 500);
+        return res.status(status).json({
+            success: false,
+            message: status === 404 ? 'Attachment not found.' : 'Could not load attachment.'
         });
     }
 };
